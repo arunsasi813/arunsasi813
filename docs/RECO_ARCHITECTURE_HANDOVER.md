@@ -7072,3 +7072,106 @@ would be flagged on the day this ships, which is how an operator learns to press
 - **A dismissed `beforeunload`.** The app raises one while a write is owed; dismissing it cancels
   the reload, and the probe then waited forever on a page that had been told to stay. The handler
   now always accepts `beforeunload` and toggles only the app's own confirms.
+
+## 39. T-S10-6 — what the folder refused is counted, shown, and tried again without anybody typing
+
+### 39.1 "Half landed" was measured, and it was not half
+
+T-S10-6 was labelled half landed because the leave gate (`a824485`) reads `pendingCount()`. Its own
+Test had never been run as written: X1d/X1e let the folder answer 60 ms after the typing, inside the
+4.5 s retry budget. With the budget spent first (scratchpad `jx/probes/p1_owed.mjs` on `eadf5bb`: 16
+as expected, 9 not):
+
+- nothing on screen said anything was owed once the 2.6 s toast had gone;
+- the folder answered and the value never reached it — no timer armed, nothing queued — while the
+  gate told the operator "Reco keeps trying on its own; the moment the folder answers they are
+  saved";
+- a refused **whole-file** write (a comment) was not counted at all. `_reportError` nulls the
+  snapshot so the next flush writes it again, and nothing counted a null snapshot, so both doors let
+  the operator go: the Hub button left with the comment only in the window it was closing;
+- two sentences about journalled typing said the opposite of what T-S10-9 had made true.
+
+### 39.2 Three parts, and why each is the way it is
+
+| part | what | why this way |
+| --- | --- | --- |
+| the count | `AppState._refusedKeys()` — PERSIST_KEYS with a null snapshot that are not latched — added to `pendingCount()` | a null snapshot is exactly "the next flush writes this". A latched key is not, so counting it would promise a retry no flush makes (R39t, T-S10-34) |
+| the note | `#owedNote` beside the Hub button: "⚠ N change(s) not saved to the shared folder yet", and Try now | up only while something is owed **because the folder refused it**. A note that came up on every keystroke would have been learned as noise before the day it mattered (R39a) |
+| the beat | `AppState.flush()` every `App.OWED_RETRY_MS` (30 s) while the note is up | the flush the Hub button starts with: one attempt per owed file (R39g), never faster (R39f), and no timer at all in a session whose folder never refuses anything |
+
+**The paint is driven by the queue, not by a clock.** Every transition in or out of "owed after a
+refusal" happens inside a `Store._enqueue` job — an intent cleared, a snapshot nulled or restored, a
+key latched — so every job ends by calling `Store.onOwedChange`, coalesced to one paint per tick. The
+one refusal outside a job is the plain-browser fallback's "browser storage is full", where there is
+no shared folder to owe anything to.
+
+**`failed`, not `retries`.** `mergeWrite` resets `retries` to 0 on every keystroke to give a down
+folder a fresh budget, so a note read off it would blink out between each keystroke and the job that
+finds the folder still down. `_mergeJob`'s `finally` records what the last attempt answered, and it
+stays until an attempt answers differently.
+
+### 39.3 Three sentences, false for three different reasons
+
+- **The gate's promise** was false from the day it was written. "Keeps trying on its own" described
+  `_retryLater`, whose budget is bounded on purpose. It now names the beat's period.
+- **The latched file's "NOT being kept"** was true when it was written, and T-S10-9 made it false:
+  the journal takes the value *before* the refusal. A sentence telling the operator their typing is
+  gone is the one most likely to be acted on — by typing it all again somewhere else.
+- **The replay's green "were sent to the shared folder"** was chosen for the case where nothing had
+  landed. "Sent" was true; green was not. It now says, per value, what landed and what is still kept.
+
+**The general point, worth keeping:** a sentence about state is a claim with a test. A later round
+that changes the state can make it false without touching it. T-S10-9 changed what "kept" means, and
+two sentences that said otherwise survived it because nothing measured them.
+
+### 39.4 The grid
+
+Scratchpad `jx/mut/run6.py`: 20 mutations × the 22 checks of the section's own probe
+(`jx/probes/p3_sect.mjs`), whose arms were written from the ticket's Test before any mutation was.
+**19 measured on the first pass.**
+
+| mutation | went red |
+| --- | --- |
+| M1 a refused whole-file key is not counted | R39j, k, l |
+| M2 a merge write never records that it failed | R39c, f, g, h, o |
+| M3 the note goes up for anything pending | R39a |
+| M4 the paint never arms the beat | R39f, g, h, i, l |
+| M5 the beat is armed at the merge debounce | R39f, n, o |
+| M6 the beat restarts the fast retry budget | R39g (and the budget-spent premise) |
+| M7 the gate keeps its old promise | R39e |
+| M8 the latched file still says NOT being kept | R39p |
+| M9 the replay counts every value as written | R39q |
+| M10 a queued job does not tell the note to look again | R39c, f, g, h, j, l, m, n, o |
+| M11 Try now does not flush | R39n |
+| M12 the Try now button calls nothing | R39m, n |
+| M13 the paint never takes the note down | R39i, l, n, o, t |
+| M14 the note is never wired at boot | R39c, f, g, h, j, l, m, n, o |
+| M15 a key latched read-only is counted as refused | R39t |
+| M16 owedFailing never sees a merge failure | R39c, f, g, h, o |
+| M18 Try now does not paint before it reports | R39n |
+| M19 the beat does not flush | R39g, h, i, l |
+| M20 the replay names nothing that did not land | R39q |
+| ~~M17 the beat does not paint when it finishes~~ | **NONE** — and the line was the redundant one: the job the beat's flush runs repaints and re-arms on its own. Removed |
+
+M17 is the redundant-line case of §36's rule, and it let code be deleted: whenever anything
+retryable is owed, the beat's flush runs a queued job and that job's end repaints; a beat whose
+flush ran no job had nothing it could try again, and now it stops instead of waking every 30 s.
+Over rounds 32–39 the tally is five fixture and five line (37 and 38 were clean), and three of the
+five lines let code be deleted.
+
+### 39.5 Five probe mistakes this round, two of them absences that read as passes
+
+- **A string-form `page.evaluate` of a function expression returns the function**, not its result.
+  The first run's fault was never injected, and its "budget spent" helper returned undefined. The
+  house idiom is `SETUP + '(' + args + ')'`, and the trailing call was missing.
+- **An init script runs before `document.documentElement` exists**, so the boot-toast recorder threw
+  after creating its array — and an empty list of boot toasts read as "no green toast was raised".
+  That was an absence that passed because the recorder recorded nothing. It now observes the
+  document node.
+- **`{}` is not a repair of a split file.** Routing comes from the template ids inside the file, so
+  `{}` un-routed the template, and the replay correctly wrote into the main file. An *emptied* file
+  routes by its name.
+- **Reading the persisted journal before its scheduled persist** said the value was not kept.
+- **Clicking a hidden button waits 30 s and throws.** That stopped the probe after the first
+  mutation that hid the note, so the arms after it reported nothing at all. The click is now guarded,
+  and a failed click counts as that arm failing.

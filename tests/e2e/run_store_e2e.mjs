@@ -10758,6 +10758,7 @@ const PORT_R35  = 21550;   // R35 T-S10-3: move a template's values to their own
 const PORT_R36  = 21554;   // R36 T-F1-1: the row-id memo is verified
 const PORT_R37  = 21558;   // R37 importBackup: what a restore moves
 const PORT_R38  = 21562;   // R38 T-S10-24: the replay names lines under a moved rule (uses +1 too)
+const PORT_R39  = 21566;   // R39 T-S10-6: what the folder refused is counted, shown and tried again
 
 const R19_SETTLE = `await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
     if (typeof Versioning.flushQueue === 'function') await Versioning.flushQueue();`;
@@ -19803,6 +19804,432 @@ section(107, 'R38 T-S10-24 — the replay names the values typed under a key rul
   check(jxErrs.length === 0,
     'R38m no page or console error beyond the outage this section stages', jxErrs.slice(0, 5));
   for (const w of [A, B, C, D]) { try { await w.ctx.close(); } catch (e) {} }
+}
+
+/* ====================================================================
+   [108] R39 / T-S10-6 — WHAT THE FOLDER REFUSED IS COUNTED, SHOWN, AND
+   TRIED AGAIN WITHOUT ANYBODY TYPING.
+
+   The ticket was labelled HALF LANDED because the leave gate reads
+   AppState.pendingCount(). Its own Test had never been run as written:
+   X1d/X1e let the folder answer 60 ms after the typing, INSIDE the 4.5 s
+   retry budget. Run with the budget spent first (scratchpad
+   jx/probes/p1_owed.mjs on eadf5bb, 16 as expected and 9 not):
+     - nothing on the screen said anything was owed once the toast had gone;
+     - the folder answered and the value never reached it - no timer, no
+       queue - while the gate promised "Reco keeps trying on its own";
+     - a COMMENT the folder refused read pendingCount() 0, neither door
+       asked, and the Hub button LEFT with it only in the closing window;
+     - the latched split file said its values "are NOT being kept" while
+       the journal kept them, and a boot that could not write them said in
+       GREEN that they "were sent to the shared folder".
+
+   THE TICKET'S OWN TEST FIRST - R39b to R39e, then R39h - and then one arm
+   per claim the design makes: the note is not a progress light (R39a);
+   the beat is armed at its period and at nothing faster (R39f) and is ONE
+   attempt per owed file (R39g); the note and the beat go once nothing is
+   owed (R39i); a whole-file key (R39j-l); the Try now button with no beat
+   in the arm (R39m-n); an ordinary keystroke repaints it through the queue
+   (R39o); a key latched read-only is NOT counted as something being tried
+   again, because no flush writes it (R39t, T-S10-34); and the two
+   sentences about values kept on this PC (R39p-r).
+
+   THE SEAM is App.OWED_RETRY_MS, set before anything fails: the paint arms
+   the beat at the period it reads then. Every wait is for a STATE (the
+   budget spent, nothing owed), capped, never a bare sleep standing in for
+   one.
+
+   MUTATION GRID: scratchpad/jx/mut/run6.py, 20 mutations x the 22 checks of
+   this section's own probe (scratchpad/jx/probes/p3_sect.mjs):
+
+     M1 a refused whole-file key is not counted         -> R39j, k, l
+     M2 a merge write never records that it failed      -> R39c, f, g, h, o
+     M3 the note goes up for anything pending           -> R39a
+     M4 the paint never arms the beat                   -> R39f, g, h, i, l
+     M5 the beat is armed at the merge debounce         -> R39f, n, o
+     M6 the beat restarts the fast retry budget         -> R39g (and the budget-spent premise)
+     M7 the gate keeps its old promise                  -> R39e
+     M8 the latched file still says NOT being kept      -> R39p
+     M9 the replay counts every value as written        -> R39q
+     M10 a queued job does not tell the note to look ag -> R39c, f, g, h, j, l, m, n, o
+     M11 Try now does not flush                         -> R39n
+     M12 the Try now button calls nothing               -> R39m, n
+     M13 the paint never takes the note down            -> R39i, l, n, o, t
+     M14 the note is never wired at boot                -> R39c, f, g, h, j, l, m, n, o
+     M15 a key latched read-only is counted as refused  -> R39t
+     M16 owedFailing never sees a merge failure         -> R39c, f, g, h, o
+     M18 Try now does not paint before it reports       -> R39n
+     M19 the beat does not flush                        -> R39g, h, i, l
+     M20 the replay names nothing that did not land     -> R39q
+
+     M17 "the beat does not paint when it finishes" measured NOTHING, and the
+     line was the redundant one - the job the beat's flush runs repaints and
+     re-arms on its own - so it was removed and is recorded in the runner as
+     not a mutation.
+   ==================================================================== */
+
+section(108, 'R39 T-S10-6 — what the folder refused is counted, shown, and tried again without anybody typing');
+{
+  const OW = makeRoot('share-r39');
+  const brOW = await startBridge(OW.root, PORT_R39); procs.push(brOW.proc);
+  const R39_MKTPL = `(async function (arg) {
+    const [ID, docs] = arg;
+    RecoTemplate.create();
+    const t = RecoTemplate._editing;
+    t.id = ID; t.name = ID;
+    t.columns = ['Doc','Amount'].map(c => ({
+      name: c, label: c, formats: [], isValue: c === 'Amount', isDate: false }));
+    t.valueColumn = 'Amount'; t.displayColumns = ['Doc','Amount'];
+    t.additionalColumns = [{ name: 'Note', type: 'custom', _cid: U.uid() }];
+    t.primaryKeys = ['Doc'];
+    const rc = window.confirm; window.confirm = () => true;
+    try { RecoTemplate.saveTemplate(); } finally { window.confirm = rc; }
+    const live = AppState.recoTemplates.find(x => x.id === ID);
+    RecoTemplate.open(ID); App.closeModal(); AppState.activeRecoId = ID;
+    const rc2 = window.confirm; window.confirm = () => true;
+    try { await Reco.ingestData(live, docs.map((d, i) => ({ Doc: d, Amount: String(10 * (i + 1)) })),
+                                ['Doc','Amount']); }
+    finally { window.confirm = rc2; }
+    await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+    return ((AppState.recoSessionsOwned[ID] || {}).data || []).map(r => r._pk);
+  })`;
+
+  const R39_TYPE = `(async function (arg) {
+    const [tid, doc, val] = arg;
+    const tpl = AppState.recoTemplates.find(x => x.id === tid);
+    const sess = AppState.recoSessions[tid];
+    const row = sess.data.find(r => String(r.Doc) === doc);
+    const res = await Reco.applyEdits(tpl, sess, [{ row, col: 'Note', value: val }],
+                                      { source: 'grid', trusted: true });
+    await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+    await new Promise(r => setTimeout(r, 30));
+    return res && res.applied;
+  })`;
+
+  /* THE FOLDER'S WEATHER, at the api seam, switched by flags: reads of the
+     values file fail, writes of the comments file fail, writes of the values
+     file are slow but succeed. Each refusal is COUNTED. */
+  const R39_FAULTS = `(function () {
+    if (window.__faultsOn) return;
+    window.__faultsOn = true;
+    const api = window.pywebview.api;
+    window.__rFault = false; window.__wFault = false; window.__slowWrite = 0;
+    window.__downReads = 0; window.__downWrites = 0;
+    const realRead = api.read_file, realTok = api.read_file_with_token;
+    const realW = api.write_file, realWI = api.write_file_if_unchanged;
+    const rd = real => function (rel) {
+      if (window.__rFault && /extraValue/.test(String(rel))) {
+        window.__downReads++;
+        return Promise.reject(new Error('the shared folder did not answer'));
+      }
+      return real.apply(api, arguments);
+    };
+    api.read_file = rd(realRead);
+    if (typeof realTok === 'function') api.read_file_with_token = rd(realTok);
+    const wr = real => function (rel) {
+      const args = arguments;
+      if (window.__wFault && /commentMaster/.test(String(rel))) {
+        window.__downWrites++;
+        return Promise.reject(new Error('the shared folder did not answer'));
+      }
+      if (window.__slowWrite && /extraValue/.test(String(rel)))
+        return new Promise(r => setTimeout(r, window.__slowWrite)).then(() => real.apply(api, args));
+      return real.apply(api, args);
+    };
+    api.write_file = wr(realW);
+    if (typeof realWI === 'function') api.write_file_if_unchanged = wr(realWI);
+  })()`;
+
+  const R39_NOTE = `(function () {
+    const el = document.getElementById('owedNote');
+    const t = document.getElementById('owedNoteText');
+    return { shown: !!el && el.style.display !== 'none', text: t ? t.textContent : null,
+             n: AppState.pendingCount(), timer: !!App._owedTimer, beats: App._owedBeats };
+  })()`;
+
+  /* A STATE, not a clock: every owed values merge has used its whole budget,
+     has no timer, is not running, and nothing is queued. */
+  const R39_SPENT = `(async function () {
+    const t0 = Date.now();
+    const st = () => Object.keys(Store._merge || {}).map(q => Store._merge[q])
+      .filter(m => m && /extraValue/.test(m.file) && (m.intents || []).length);
+    while (Date.now() - t0 < 20000) {
+      const ms = st();
+      if (ms.length && ms.every(m => m.retries >= Store._RETRY_MAX && !m.timer && !m.running)
+          && !Object.values(Store._queues).some(q => q.scheduled)) {
+        await new Promise(r => setTimeout(r, 30));
+        return { spent: true };
+      }
+      await new Promise(r => setTimeout(r, 50));
+    }
+    return { spent: false, state: st().map(m => ({ r: m.retries, t: !!m.timer, run: !!m.running })) };
+  })()`;
+
+  const R39_GATE = `(function () {
+    const rc = window.confirm; let asked = null;
+    window.confirm = (q) => { asked = String(q); return false; };
+    let ok;
+    try { ok = App._pendingLeaveOk(); } finally { window.confirm = rc; }
+    const ev = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(ev);
+    return { n: AppState.pendingCount(), ok, asked, bu: ev.defaultPrevented };
+  })()`;
+
+  /* Waits for a STATE: nothing owed (or the cap), then lets the queued paint run. */
+  const R39_SETTLED = `(async function () {
+    const t0 = Date.now();
+    while (AppState.pendingCount() !== 0 && Date.now() - t0 < 10000) await new Promise(r => setTimeout(r, 50));
+    await new Promise(r => setTimeout(r, 30));
+    const el = document.getElementById('owedNote');
+    return { n: AppState.pendingCount(), shown: !!el && el.style.display !== 'none', timer: !!App._owedTimer };
+  })()`;
+
+  /* The note's own button, clicked as a person would. A note that is not up
+     cannot be clicked; that is recorded as a failure of the arm, not allowed
+     to stop the probe. */
+  const clickTry = async (pg) => {
+    try { await pg.click('#owedNote button', { timeout: 3000 }); return true; } catch (e) { return false; }
+  };
+  const noteOf = (doc, file) => {
+    const d = diskJson(OW.root, file || 'reco/extraValueMaster.json');
+    return ((((d || {}).TPL_N || {})[doc] || {}).Note || {}).v;
+  };
+  const comments = () => Object.values(((diskJson(OW.root, 'reco/commentMaster.json') || {}).TPL_N) || {}).map(c => c.text);
+
+  /* ======================= A: a typed value ======================= */
+  const A = await openReco(browser, brOW);
+  /* THE SEAM: the beat's period. Set before anything fails - the paint arms
+     the timer at the period it reads then. */
+  await A.page.evaluate(() => { App.OWED_RETRY_MS = 700; });
+  await A.page.evaluate(R39_MKTPL + '(' + JSON.stringify(['TPL_N', ['D1', 'D2', 'D3']]) + ')');
+  await A.page.evaluate(R39_FAULTS);
+  await A.page.evaluate(R39_TYPE + '(' + JSON.stringify(['TPL_N', 'D1', 'SAVED-WHILE-UP']) + ')');
+  await A.page.evaluate(() => App.navigate('reco', 'TPL_N'));
+  const n0 = await A.page.evaluate(R39_NOTE);
+  check(noteOf('D1') === 'SAVED-WHILE-UP' && n0.shown === false && n0.timer === false,
+    'R39 premise: while the folder answers a typed value reaches it, the note is not up and no beat is armed',
+    { disk: noteOf('D1'), n0 });
+
+  const slow = await A.page.evaluate(async () => {
+    window.__slowWrite = 900;
+    const tpl = AppState.recoTemplates.find(x => x.id === 'TPL_N');
+    const sess = AppState.recoSessions.TPL_N;
+    const row = sess.data.find(r => String(r.Doc) === 'D3');
+    await Reco.applyEdits(tpl, sess, [{ row, col: 'Note', value: 'A SLOW BUT WORKING FOLDER' }],
+                          { source: 'grid', trusted: true });
+    const t0 = Date.now();
+    while (!Object.values(Store._merge || {}).some(m => m && m.running) && Date.now() - t0 < 5000)
+      await new Promise(r => setTimeout(r, 20));
+    App._owedPaint();
+    const el = document.getElementById('owedNote');
+    const mid = { n: AppState.pendingCount(), shown: el.style.display !== 'none',
+                  running: Object.values(Store._merge || {}).some(m => m && m.running) };
+    await AppState.flush(); await Store.idle();
+    window.__slowWrite = 0;
+    return mid;
+  });
+  check(slow.running === true && slow.n > 0 && slow.shown === false,
+    'R39a THE R39_NOTE IS NOT A PROGRESS LIGHT: mid-write on a slow folder that is answering, pendingCount() '
+    + 'is non-zero and a paint does not put the note up', slow);
+
+  /* THE FOLDER STOPS ANSWERING READS. The beat's timers and starts are watched. */
+  await A.page.evaluate(() => {
+    window.__timers = [];
+    const real = window.setTimeout;
+    window.setTimeout = function (fn, ms) {
+      try { window.__timers.push({ ms: ms, beat: String(fn).indexOf('_owedBeat') !== -1 }); } catch (e) {}
+      return real.apply(window, arguments);
+    };
+    const orig = App._owedBeat;
+    window.__beatStarts = [];
+    App._owedBeat = function () { window.__beatStarts.push(window.__downReads); return orig.apply(App, arguments); };
+    window.__rFault = true;
+  });
+  await A.page.evaluate(R39_TYPE + '(' + JSON.stringify(['TPL_N', 'D2', 'TYPED-WHILE-DOWN']) + ')');
+  const spent = await A.page.evaluate(R39_SPENT);
+  check(spent.spent === true, 'R39 premise: the retry budget is R39_SPENT (a state, not a clock)', spent);
+  const nb = await A.page.evaluate(R39_NOTE);
+  const gb = await A.page.evaluate(R39_GATE);
+  note('R39 the note and the gate with the budget spent', { nb, gb });
+  check(nb.n > 0, 'R39b THE TICKET\'S TEST: with the retry budget spent, pendingCount() is non-zero', nb);
+  check(nb.shown === true && nb.text === '⚠ ' + nb.n + ' change(s) not saved to the shared folder yet',
+    'R39c WHATEVER READS IT SAYS SO, ON THE SCREEN: the note names the same count pendingCount() holds', nb);
+  check(gb.ok === false && (gb.asked || '').indexOf(gb.n + ' change(s) have not reached the shared folder') === 0
+        && gb.bu === true,
+    'R39d ...and both doors out ask: the hub gate names the count, the window-close guard cancels', gb);
+  check(/keeps trying on its own every \d+ seconds/.test(gb.asked || '')
+        && !/the moment the folder answers/.test(gb.asked || ''),
+    'R39e THE R39_GATE PROMISES THE LOOP THAT EXISTS: it names how often Reco tries again, not "the moment"',
+    gb.asked);
+  const tm = await A.page.evaluate(() => ({ beat: window.__timers.filter(t => t.beat).map(t => t.ms),
+                                            period: App.OWED_RETRY_MS, merge: Store.MERGE_DELAY }));
+  check(tm.beat.length >= 1 && tm.beat.every(ms => ms === tm.period),
+    'R39f the beat is armed at OWED_RETRY_MS and at nothing faster', tm);
+  const per = await A.page.evaluate(async () => {
+    const from = window.__beatStarts.length;
+    const t0 = Date.now();
+    while (window.__beatStarts.length < from + 4 && Date.now() - t0 < 15000)
+      await new Promise(r => setTimeout(r, 50));
+    const s = window.__beatStarts.slice(from);
+    return { starts: s, deltas: s.slice(1).map((v, i) => v - s[i]) };
+  });
+  check(per.deltas.length >= 3 && per.deltas.every(d => d === 1),
+    'R39g ONE ATTEMPT PER BEAT: between two beats the down folder is read exactly once - the beat does not '
+    + 'restart the fast budget', per);
+
+  const rA = await A.page.evaluate(() => { window.__rFault = false; });
+  const sA = await A.page.evaluate(R39_SETTLED);
+  note('R39 after the folder answered', { sA, disk: noteOf('D2') });
+  check(sA.n === 0 && noteOf('D2') === 'TYPED-WHILE-DOWN',
+    'R39h THE TICKET\'S TEST, THE OTHER HALF: the folder answers and the value reaches it with nothing typed '
+    + 'again - pendingCount() back to zero', { sA, disk: noteOf('D2') });
+  check(sA.shown === false && sA.timer === false,
+    'R39i ...and the note is gone, and the beat with it', sA);
+
+  /* ======================= B: a comment ======================= */
+  const cb = await A.page.evaluate(async () => {
+    window.__wFault = true;
+    Comments.create('TPL_N', 'A COMMENT THE FOLDER REFUSED', { linkedPks: ['D1'] });
+    await AppState.flush(); await Store.idle();
+    await new Promise(r => setTimeout(r, 30));
+    return { n: AppState.pendingCount(), refused: AppState._refusedKeys(), merges: Store.owedFailing(),
+             shown: document.getElementById('owedNote').style.display !== 'none' };
+  });
+  check(cb.n >= 1 && cb.refused.indexOf('commentMaster') !== -1 && cb.merges === false && cb.shown === true,
+    'R39j A WHOLE-FILE WRITE THE FOLDER REFUSED IS COUNTED: a comment, with nothing else owed - '
+    + 'pendingCount() names it and the note is up', cb);
+  const hub = await A.page.evaluate(async () => {
+    const api = window.pywebview.api;
+    let called = 0; const real = api.return_to_hub;
+    api.return_to_hub = () => { called++; };
+    const rc = window.confirm; let asked = null;
+    window.confirm = (q) => { asked = String(q); return false; };
+    try { await App.returnToHub(); } finally { window.confirm = rc; api.return_to_hub = real; }
+    return { called, asked };
+  });
+  check(hub.called === 0 && /have not reached the shared folder/.test(hub.asked || ''),
+    'R39k THE HUB BUTTON, PRESSED WITH THE FOLDER STILL DOWN, ASKS - it used to leave with the comment '
+    + 'only in the window it was closing', hub);
+  await A.page.evaluate(() => { window.__wFault = false; });
+  const sB = await A.page.evaluate(R39_SETTLED);
+  check(comments().indexOf('A COMMENT THE FOLDER REFUSED') !== -1 && sB.n === 0 && sB.shown === false,
+    'R39l the folder answers and the comment reaches it with nothing typed again; nothing owed, no note',
+    { sB, disk: comments() });
+
+  /* ================ T: Try now, and an ordinary keystroke ================
+     No beat in either arm: the period is set past anything the arm waits. */
+  await A.page.evaluate(() => { App.OWED_RETRY_MS = 600000; });
+  const t1 = await A.page.evaluate(async () => {
+    window.__wFault = true;
+    Comments.create('TPL_N', 'A SECOND COMMENT, FOR TRY NOW', { linkedPks: ['D2'] });
+    await AppState.flush(); await Store.idle();
+    await new Promise(r => setTimeout(r, 30));
+    window.__toasts = [];
+    return { beats: App._owedBeats, shown: document.getElementById('owedNote').style.display !== 'none' };
+  });
+  const click2 = await clickTry(A.page);
+  const t2 = await A.page.evaluate(async () => {
+    const t0 = Date.now();
+    while (!(window.__toasts || []).length && Date.now() - t0 < 5000) await new Promise(r => setTimeout(r, 30));
+    await Store.idle();
+    return { toasts: (window.__toasts || []).map(t => t.kind + ': ' + t.msg),
+             shown: document.getElementById('owedNote').style.display !== 'none' };
+  });
+  check(click2 && t1.shown === true && t2.shown === true
+        && t2.toasts.some(t => /^error: /.test(t) && /still could not be saved/.test(t)),
+    'R39m "Try now" with the folder still down says so in red, and the note stays', { t1, t2 });
+  await A.page.evaluate(() => { window.__wFault = false; window.__toasts = []; });
+  const click3 = await clickTry(A.page);
+  const t3 = await A.page.evaluate(async () => {
+    const t0 = Date.now();
+    while (!(window.__toasts || []).some(t => t.kind === 'success') && Date.now() - t0 < 5000)
+      await new Promise(r => setTimeout(r, 30));
+    await new Promise(r => setTimeout(r, 30));
+    return { toasts: (window.__toasts || []).map(t => t.kind + ': ' + t.msg), beats: App._owedBeats,
+             shown: document.getElementById('owedNote').style.display !== 'none' };
+  });
+  check(click3 && comments().indexOf('A SECOND COMMENT, FOR TRY NOW') !== -1 && t3.shown === false
+        && t3.toasts.some(t => /^success: /.test(t) && /Saved to the shared folder/.test(t))
+        && t3.beats === t1.beats,
+    'R39n "Try now" once the folder answers lands it at once, says so, and takes the note down - with no '
+    + 'beat in the arm', { t3, disk: comments() });
+
+  await A.page.evaluate(() => { window.__rFault = true; });
+  await A.page.evaluate(R39_TYPE + '(' + JSON.stringify(['TPL_N', 'D3', 'KEYSTROKE-ARM-ONE']) + ')');
+  await A.page.evaluate(R39_SPENT);
+  const k1 = await A.page.evaluate(R39_NOTE);
+  await A.page.evaluate(() => { window.__rFault = false; });
+  await A.page.evaluate(R39_TYPE + '(' + JSON.stringify(['TPL_N', 'D1', 'KEYSTROKE-ARM-TWO']) + ')');
+  const k2 = await A.page.evaluate(R39_NOTE);
+  check(k1.shown === true && k2.shown === false && k2.n === 0 && k2.beats === t1.beats
+        && noteOf('D3') === 'KEYSTROKE-ARM-ONE',
+    'R39o AN ORDINARY KEYSTROKE ONCE THE FOLDER ANSWERS lands what was owed and the note comes down - the '
+    + 'queue repaints it, not a beat and not the button', { k1, k2, disk: noteOf('D3') });
+
+  /* =========== the latch: a key that no flush will write again =========== */
+  const sessFile = path.join(OW.root, 'reco/recoSessions.json');
+  const goodSess = fs.readFileSync(sessFile, 'utf8');
+  fs.writeFileSync(sessFile, '{"TPL_N":{"data":[{"Doc":"D1"');
+  const lt = await A.page.evaluate(async () => {
+    AppState.recoSessionsOwned.TPL_N.r39 = 'a session change';
+    AppState.save(); await AppState.flush(); await Store.idle();
+    await new Promise(r => setTimeout(r, 30));
+    return { latched: !!Store.readOnlyKeys.recoSessions, snapNull: AppState._snap.recoSessions === null,
+             refused: AppState._refusedKeys(), n: AppState.pendingCount(),
+             shown: document.getElementById('owedNote').style.display !== 'none' };
+  });
+  fs.writeFileSync(sessFile, goodSess);
+  check(lt.latched === true && lt.snapNull === true && lt.refused.indexOf('recoSessions') === -1
+        && lt.shown === false,
+    'R39t A KEY LATCHED READ-ONLY IS NOT COUNTED AS SOMETHING BEING TRIED AGAIN: the session file is damaged '
+    + 'mid-session, its snapshot is null, and the note does not promise a retry no flush will make (T-S10-34)', lt);
+  await A.ctx.close();
+
+  /* ================ C: the split file that is damaged at boot ================ */
+  fs.mkdirSync(path.join(OW.root, 'reco/extraValues'), { recursive: true });
+  const broken = '{"TPL_N":{"D1":{"No';
+  fs.writeFileSync(path.join(OW.root, 'reco/extraValues/TPL_N.json'), broken);
+  const C = await openReco(browser, brOW);
+  const cC = await C.page.evaluate(R39_TYPE.replace('return res && res.applied;',
+    "return { toasts: (window.__toasts||[]).map(t => t.kind + ': ' + t.msg), "
+    + "jrnl: (Store.journalPersist(), Store._jrnlRead()).map(e => e.pk + '/' + e.col + '=' + ((e.rec || {}).v)), "
+    + "latched: !!(Store.readOnlyFiles||{})['reco/extraValues/TPL_N.json'] };")
+    + '(' + JSON.stringify(['TPL_N', 'D3', 'TYPED-INTO-A-LATCHED-FILE']) + ')');
+  check(cC.latched === true
+        && cC.toasts.some(t => /^error: /.test(t) && /extraValues\/TPL_N\.json/.test(t) && /kept ON THIS PC/.test(t))
+        && !cC.toasts.some(t => /NOT being kept/.test(t))
+        && cC.jrnl.indexOf('D3/Note=TYPED-INTO-A-LATCHED-FILE') !== -1,
+    'R39p THE LATCHED FILE\'S WARNING SAYS WHAT IS TRUE: what is typed into it is kept on this PC - and the '
+    + 'journal does hold it - not "NOT being kept"', cC);
+  await C.ctx.addInitScript(() => {
+    window.__bootToasts = [];
+    new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => {
+      if (n.classList && n.classList.contains('toast')) window.__bootToasts.push(n.className + ': ' + n.textContent);
+    }))).observe(document, { childList: true, subtree: true });
+  });
+  await C.page.reload();
+  await C.page.waitForSelector('#appMain .panel', { timeout: 30000 });
+  const c2 = await C.page.evaluate(() => ({ toasts: window.__bootToasts.slice(),
+    jrnl: (Store.journalPersist(), Store._jrnlRead()).map(e => e.pk + '/' + e.col + '=' + ((e.rec || {}).v)) }));
+  check(!c2.toasts.some(t => /success/.test(t) && /(back on|sent to) the shared folder/.test(t))
+        && c2.toasts.some(t => /error/.test(t) && /could NOT be written/.test(t) && /D3 \/ Note/.test(t))
+        && c2.jrnl.indexOf('D3/Note=TYPED-INTO-A-LATCHED-FILE') !== -1
+        && fs.readFileSync(path.join(OW.root, 'reco/extraValues/TPL_N.json'), 'utf8') === broken,
+    'R39q A BOOT THAT STILL CANNOT WRITE IT DOES NOT SAY IN GREEN THAT IT IS BACK: it names the value as not '
+    + 'written yet, keeps it on this PC, and leaves the file alone', c2);
+  fs.writeFileSync(path.join(OW.root, 'reco/extraValues/TPL_N.json'), '');
+  await C.page.reload();
+  await C.page.waitForSelector('#appMain .panel', { timeout: 30000 });
+  const c3 = await C.page.evaluate(() => ({ toasts: window.__bootToasts.slice() }));
+  check(noteOf('D3', 'reco/extraValues/TPL_N.json') === 'TYPED-INTO-A-LATCHED-FILE'
+        && c3.toasts.some(t => /success/.test(t) && /back on the shared folder/.test(t) && /D3 \/ Note/.test(t)),
+    'R39r ...and the boot that can write it puts it back and says so in green, naming it',
+    { disk: diskJson(OW.root, 'reco/extraValues/TPL_N.json'), toasts: c3.toasts });
+
+  const errs = [...A.errors, ...C.errors]
+    .filter(e => !/Could not save|did not answer|could not be read|could not be parsed|damaged|owed retry failed|Save failed/.test(e));
+  check(errs.length === 0, 'R39s no page or console error beyond the outage this section stages', errs.slice(0, 5));
+  await C.ctx.close();
 }
 
   const allErrors = [...oa.errors, ...ob.errors].filter(e => !/Could not save|injected fault/.test(e));

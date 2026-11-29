@@ -40,6 +40,10 @@ THEMES['default'] = {
   header h1 { margin: 0; font-size: 16px; font-weight: 600; }
   header .subtitle { font-size: 11px; opacity: 0.7; }
   header .actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  /* T-S10-6: what the shared folder has refused and is still owed. Its own
+     background, so it reads the same on every theme's header. */
+  header .owed-note { display: inline-flex; gap: 6px; align-items: center; background: var(--danger-bg, #fee2e2); color: var(--danger, #b91c1c); border: 1px solid var(--danger-border, #fca5a5); border-radius: 4px; padding: 2px 3px 2px 8px; font-size: 11px; font-weight: 600; }
+  header .owed-note button { padding: 1px 6px; font-size: 11px; }
   header button { background: var(--header-btn-bg, #374151); color: var(--header-text, #fff); border: 1px solid var(--header-btn-border, #4b5563); }
   header button:hover { background: var(--header-btn-hover, #4b5563); }
   header select { background: var(--header-btn-bg, #374151); color: var(--header-text, #fff); border: 1px solid var(--header-btn-border, #4b5563); }
@@ -843,6 +847,7 @@ function populateThemeSelect() {
     <h1 id="appTitle">Reconciliation APP</h1>
       </div>
   <div class="actions">
+    <span id="owedNote" class="owed-note" role="status" style="display:none"><span id="owedNoteText"></span><button onclick="App.retryOwed()" title="Try to save to the shared folder now">Try now</button></span>
     <button onclick="App.returnToHub()" title="Save pending changes and return to the Automation Hub" style="padding: 3px 6px; background: #3b82f6; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; font-family: sans-serif;">
      🏠 Hub
     </button>
@@ -3925,7 +3930,10 @@ const Store = {
           if (!(r && r.error) && Store.lastError && Store.lastError.key === key) Store.lastError = null;
         }
         catch (e) { Store._reportError(key, e); }
-        finally { Store._inflight--; }
+        /* T-S10-6: every transition in or out of "owed because the folder
+           refused it" happens inside a job like this one, so the end of the
+           job is where the note on screen is told to look again. */
+        finally { Store._inflight--; Store._owedNotify(); }
       });
     }
     return q.tail;
@@ -3984,7 +3992,10 @@ const Store = {
          reco/entryHistory.json finally held [].
          This runs from Store.idle(), i.e. from every AppState.flush(), so the
          operator carrying on working IS the retry - the thing the values
-         store gets from the keystroke. ONE ATTEMPT PER FLUSH, not a loop: a
+         store gets from the keystroke. T-S10-6: App._owedBeat is a flush
+         too, every 30 s while anything is owed after a refusal, so an
+         operator who has stopped working gets the retry as well.
+         ONE ATTEMPT PER FLUSH, not a loop: a
          failure re-arms through _retryLater, never from here, and the queue
          tail Store.idle() awaits is captured after this returns, so the
          attempt is part of the flush the caller is awaiting. */
@@ -4052,7 +4063,9 @@ const Store = {
      BOUNDED, WITH A WIDENING GAP (300 / 600 / 1,200 / 2,400 ms): a folder
      that is gone for the afternoon must not become a write attempt every
      150 ms, and nothing is lost when the budget runs out - the intents stay
-     in memory and the next keystroke re-arms the timer with a fresh budget. */
+     in memory and the next keystroke re-arms the timer with a fresh budget.
+     T-S10-6: and App._owedBeat tries them again every 30 s after that, so
+     the folder answering is enough on its own; nobody has to type. */
   _RETRY_MAX: 4,
   _retryLater(qkey, m) {
     if (!m || m.timer) return;
@@ -4063,6 +4076,20 @@ const Store = {
       m.timer = null;
       Store._enqueue(qkey, () => Store._mergeJob(qkey));
     }, Store.MERGE_DELAY * (1 << m.retries));
+  },
+
+  /* ---- T-S10-6. IS ANYTHING OWED BECAUSE THE FOLDER REFUSED IT, as opposed
+     to a save that is merely on its way? A merge write records the answer to
+     its last attempt in `failed` (see _mergeJob's finally); a whole-file key
+     says it with a null snapshot (AppState._refusedKeys). App._owedPaint asks
+     both, and onOwedChange is how a queued job tells it to. */
+  onOwedChange: null,
+  _owedNotify() {
+    if (typeof Store.onOwedChange !== 'function') return;
+    try { Store.onOwedChange(); } catch (e) {}
+  },
+  owedFailing() {
+    return Object.values(Store._merge || {}).some(m => !!(m && m.failed && m.intents && m.intents.length));
   },
 
   _reportError(key, e) {
@@ -4163,8 +4190,17 @@ const Store = {
       Store._roSaid = Store._roSaid || {};
       if (!Store._roSaid[file]) {
         Store._roSaid[file] = true;
+        /* T-S10-6. "the values typed into that template are NOT being kept"
+           was true when it was written, and T-S10-9 made it false: a value
+           typed through the two operator doors is journalled on this PC
+           BEFORE this refusal (Reco._extraValueFlush), a boot that still
+           cannot read the file keeps it, and the boot that can puts it back
+           (scratchpad jx/probes/p1_owed.mjs C1, C3, C4). A sentence that
+           tells the operator their typing is gone is the one most likely to
+           be acted on - by typing it all again somewhere else. */
         U.toast('⚠ "' + file + '" could not be read from the shared folder, so nothing is being '
-          + 'saved to it in this session and the values typed into that template are NOT being kept. '
+          + 'saved to it in this session. What you type into that template\'s added columns is kept '
+          + 'ON THIS PC, and Reco offers to put it back the next time it starts here. '
           + 'Repair or remove that file and reopen the app.', 'error');
       }
       return Promise.resolve({ refused: true, reason: 'readOnlyFile', key, file });
@@ -4349,6 +4385,12 @@ const Store = {
       return out;
     } finally {
       m.running = false;
+      /* T-S10-6. What the last attempt answered, kept until the next one
+         answers differently. NOT m.retries: mergeWrite resets that to 0 on
+         every keystroke to give a down folder a fresh budget, so a note read
+         off it would blink out for the 150 ms between each keystroke and the
+         job that finds the folder still down. */
+      m.failed = !out.written && !!(m.intents && m.intents.length);
       waiters.forEach(w => { try { w(out); } catch (e) {} });
     }
   },
@@ -10436,8 +10478,29 @@ const AppState = {
      page 'home', pendingCount 0, leaveOk true, no toast said yet - and the
      operator's description gone from the share and from memory after the
      window went away in that gap. */
+  /* ---- T-S10-6. A WHOLE-FILE WRITE THE FOLDER REFUSED IS STILL OWED, and it
+     stopped being COUNTED the moment it was refused. Store._reportError nulls
+     the key's snapshot so the next flush writes it again - which is the
+     right bookkeeping - but nothing above counted a null snapshot, so a
+     comment, a group, an offset, a template edit or a session whose write
+     the folder had just refused read as pendingCount() 0. Both doors out
+     then let the operator go without a word: measured with a comment
+     (scratchpad jx/probes/p1_owed.mjs B1-B3), pendingCount 0, the hub gate
+     returning true without asking, and the Hub button LEAVING with the
+     comment only in the window it was closing. These keys are not
+     journalled (T-S10-9 covers typed values only), so that was the end of it.
+     A null snapshot is exactly "the next flush will write this" - except for
+     a key LATCHED read-only, which no flush writes again this session: a
+     damaged recoSessions.json does that mid-session (_saveSessions reads it,
+     _readJsonFile latches it, _reportError nulls the snapshot), and counting
+     it would put up a note and a gate that promise a retry Reco will not
+     make. What a latched key's own changes are owed is T-S10-34. */
+  _refusedKeys() {
+    return AppState.PERSIST_KEYS.filter(k => AppState._snap[k] === null && !Store.readOnlyKeys[k]);
+  },
   pendingCount() {
     return (AppState._saveTimer ? 1 : 0) + (AppState._keyHeld('recoTemplates') ? 1 : 0)
+      + AppState._refusedKeys().length
       + Store.pendingCount() + Versioning.pendingCount();
   },
 
@@ -11868,7 +11931,14 @@ const App = {
              + 'newer value with them. Anything else owed is only in this window.\n\n'
              + 'Leave anyway?'
            : 'Leave anyway and lose them?')
-      + '\n\nStay, and Reco keeps trying on its own; the moment the folder answers they are saved.');
+      /* T-S10-6: TRUE NOW, and it was not. After _retryLater's four fast
+         attempts nothing re-armed a write until the next keystroke, so this
+         sentence promised a loop that did not exist (p1_owed A5: three
+         seconds after the folder answered, still owed, no timer, no queue).
+         App._owedBeat is that loop; the sentence names its period, because
+         "the moment" was never what it could do. */
+      + '\n\nStay, and Reco keeps trying on its own every ' + Math.round(App.OWED_RETRY_MS / 1000)
+      + ' seconds (or press "Try now" at the top of the window); once the folder answers they are saved.');
   },
 
   /* ============ T-S10-9. THE REPLAY, AND ITS PER-CELL GUARD ==============
@@ -11892,7 +11962,7 @@ const App = {
      share is already serving one of them. */
   async _replayJournal() {
     App._jrnlReplay = { pending: 0, asked: '', applied: [], skipped: [], discarded: [],
-                        declined: false, landed: 0, moved: [] };
+                        declined: false, landed: 0, moved: [], notYet: [] };
     let list = [];
     try { list = Store._jrnlRead(); } catch (e) { list = []; }
     if (!list.length) return;
@@ -12034,11 +12104,26 @@ const App = {
       return Reco._extraValueFlush(x.tpl, apply, { pk: x.pk, col: x.col, rec: x.rec });
     }));
     App._jrnlReplay.landed = outs.filter(o => o && o.written).length;
-    if (App._jrnlReplay.applied.length)
-      U.toast(App._jrnlReplay.applied.length + ' value(s) kept on this PC '
-        + (App._jrnlReplay.landed ? 'are back on the shared folder' : 'were sent to the shared folder')
-        + ': ' + App._jrnlReplay.applied.slice(0, 6).join(', ')
-        + (App._jrnlReplay.applied.length > 6 ? ', …' : '') + '.', 'success');
+    /* ---- T-S10-6. SAID PER VALUE, BY WHAT ITS WRITE ANSWERED. One green
+       toast covered every value sent: "are back on the shared folder" when
+       ANY of them landed and "were sent to the shared folder" when NONE did -
+       green either way, about values the folder had just refused. Measured at
+       a boot whose split file was still damaged (scratchpad
+       jx/probes/p1_owed.mjs C4): landed 0, and the operator read a success.
+       The ones that did not land are still journalled - the replay's own
+       write journals itself again through Reco._extraValueFlush - so the red
+       half says that, and no more than that. */
+    const wrote = [], notYet = [];
+    outs.forEach((o, i) => ((o && o.written) ? wrote : notYet).push(todo[i].pk + ' / ' + todo[i].col));
+    App._jrnlReplay.notYet = notYet;
+    const few = a => a.slice(0, 6).join(', ') + (a.length > 6 ? ', …' : '');
+    if (wrote.length)
+      U.toast(wrote.length + ' value(s) kept on this PC are back on the shared folder: '
+        + few(wrote) + '.', 'success');
+    if (notYet.length)
+      U.toast(notYet.length + ' value(s) kept on this PC could NOT be written to the shared folder '
+        + 'yet: ' + few(notYet) + '. They are still kept on this PC, and Reco offers them again the '
+        + 'next time it starts here if they have not reached the folder by then.', 'error');
     const skNew = App._jrnlReplay.skipped.filter(s => s.why === 'newer');
     if (skNew.length)
       U.toast(skNew.length + ' value(s) were NOT put back, because somebody else has typed those '
@@ -12082,6 +12167,100 @@ const App = {
       e.returnValue = n + ' change(s) have not reached the shared folder yet.';
       return e.returnValue;
     });
+  },
+
+  /* ============ T-S10-6. WHAT IS OWED, ON SCREEN, AND TRIED AGAIN ==========
+     THE TWO DOORS OUT ASKED, AND NOTHING ELSE SAID A WORD. Once the four fast
+     retries of Store._retryLater were spent (300 / 600 / 1,200 / 2,400 ms)
+     the typing sat in memory with no timer, so the toast that announced the
+     failure was gone in 2.6 s and nothing on the screen said anything was
+     owed; and when the folder answered again the value still never reached
+     it until somebody typed or pressed the Hub button - while the hub gate
+     told the operator "Stay, and Reco keeps trying on its own". Measured on
+     eadf5bb (scratchpad jx/probes/p1_owed.mjs): A4 no line on the screen
+     once the toasts had gone; A5 three seconds after the folder answered,
+     pendingCount 1, no timer armed, nothing queued, the share without it.
+
+     THE NOTE (#owedNote, in the header beside the Hub button) shows
+     AppState.pendingCount() - the number both doors already name - and is up
+     only while something is owed BECAUSE THE FOLDER REFUSED IT
+     (Store.owedFailing, AppState._refusedKeys). A save that is merely on its
+     way is not news: a note that came up on every keystroke would have been
+     learned as noise long before the day it meant something.
+
+     THE BEAT is one AppState.flush() every OWED_RETRY_MS while the note is up
+     - the flush the Hub button starts with, so it writes the refused
+     whole-file keys again (their snapshot is null) and, through Store.idle ->
+     _flushMergeTimers, starts every merge write still owed: ONE attempt
+     each, a failure arming nothing but the next beat. Thirty seconds keeps
+     _retryLater's own promise ("a folder that is gone for the afternoon must
+     not become a write attempt every 150 ms") and makes the gate's true. The
+     paint arms it and the paint clears it, so there is no timer at all in a
+     session whose folder never refuses anything.
+
+     THE PAINT IS DRIVEN BY THE QUEUE, not by a clock: every transition in or
+     out of "owed after a refusal" happens inside a Store._enqueue job (an
+     intent cleared, a snapshot nulled or restored, a key latched), and every
+     job ends by calling Store.onOwedChange. Coalesced to one paint per tick,
+     so a 50,000-cell fill-down is one paint and not 50,000. The one refusal
+     outside a job is the plain-browser fallback's "browser storage is full",
+     where there is no shared folder to be owed anything. */
+  OWED_RETRY_MS: 30000,
+  _owedTimer: null,
+  _owedQueued: false,
+  _owedShown: 0,
+  _owedBeats: 0,
+  _wireOwedNote() {
+    Store.onOwedChange = () => App._owedSchedule();
+    App._owedPaint();
+  },
+  _owedSchedule() {
+    if (App._owedQueued) return;
+    App._owedQueued = true;
+    setTimeout(() => { App._owedQueued = false; App._owedPaint(); }, 0);
+  },
+  _owedPaint() {
+    let n = 0, failing = false;
+    try { n = AppState.pendingCount(); } catch (e) { n = 0; }
+    try { failing = Store.owedFailing() || AppState._refusedKeys().length > 0; } catch (e) { failing = false; }
+    const show = n > 0 && failing;
+    App._owedShown = show ? n : 0;
+    const el = document.getElementById('owedNote');
+    if (el) {
+      el.style.display = show ? '' : 'none';
+      const t = document.getElementById('owedNoteText');
+      if (t) t.textContent = show ? ('\u26a0 ' + n + ' change(s) not saved to the shared folder yet') : '';
+      el.title = show
+        ? ('The shared folder did not answer when Reco tried to save. What you typed is still in this '
+           + 'window, and Reco tries again on its own every ' + Math.round(App.OWED_RETRY_MS / 1000)
+           + ' seconds - keep the window open. "Try now" tries at once.')
+        : '';
+    }
+    if (show && !App._owedTimer) App._owedTimer = setTimeout(() => App._owedBeat(), App.OWED_RETRY_MS);
+    else if (!show && App._owedTimer) { clearTimeout(App._owedTimer); App._owedTimer = null; }
+  },
+  /* NO PAINT OF ITS OWN, and the grid is why (scratchpad jx/mut/run6.py
+     M17, red=NONE): whenever anything retryable is owed, the flush below
+     runs a queued job, and the end of that job repaints and re-arms. A beat
+     whose flush ran no job had nothing it could try again - what is owed is
+     latched (T-S10-34) - and it stops instead of waking every 30 s to do
+     nothing. */
+  async _owedBeat() {
+    App._owedTimer = null;
+    App._owedBeats++;
+    try { await AppState.flush(); } catch (e) { console.error('owed retry failed', e); }
+  },
+  /* The button on the note. Somebody who has just seen the folder come back
+     should not have to wait for the beat, or type something, to find out. */
+  async retryOwed() {
+    try { await AppState.flush(); } catch (e) { console.error('retry failed', e); }
+    App._owedPaint();
+    if (App._owedShown) {
+      U.toast(App._owedShown + ' change(s) still could not be saved - the shared folder did not '
+        + 'answer. Reco keeps trying on its own; keep the window open.', 'error');
+    } else {
+      U.toast('Saved to the shared folder.', 'success');
+    }
   },
 
   navigate(page, param) {
@@ -40134,6 +40313,7 @@ async function bootApp() {
   populateThemeSelect();
   App._wireRecoHotkeys();
   App._wireLeaveGuard();          // F11: ask before the window takes unwritten typing with it
+  App._wireOwedNote();            // T-S10-6: say on screen what the folder refused, and try it again
   /* T-S10-9: AFTER AppState.load(), because the per-cell guard compares the
      journalled stamp against what the SHARE holds, and that is what load()
      has just put in AppState.extraValueMaster. Before navigate('home'), so

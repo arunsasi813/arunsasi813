@@ -2371,7 +2371,7 @@ written by older builds have no `_cid`, so the slot rule has to stay as the fall
 **Test** Rename and reorder in one save: assert the three values move with the column and that no
 confirm was shown; keep X3d-X3g as they are, because a genuine removal must still ask.
 
-## T-S10-6  (HALF LANDED) Typing that could not be saved is kept in memory and nothing on screen says so
+## T-S10-6  ~~Typing that could not be saved is kept in memory and nothing on screen says so~~  **FIXED** — the half that had not landed was larger than its label, and three sentences about it were not true
 
 **THE GATE LANDED in `a824485`; the replay did not.** `AppState.pendingCount()` is now read by
 `App._pendingLeaveOk` (the hub button asks: "N change(s) have not reached the shared folder
@@ -2404,6 +2404,79 @@ later boot can offer to replay, which is a new durable store and its own review.
 **Test** With reads failing, type, exhaust the retry budget, and assert `pendingCount()` is
 non-zero and that whatever reads it says so; then let the folder answer and assert it returns to
 zero without anything being typed again (X1d/X1e already pin the second half).
+
+---
+
+**CLOSED — measured by this ticket's own Test, which the build that called it half landed failed.**
+
+**"HALF LANDED" WAS GENEROUS.** The label counted the leave gate as the on-screen half. Run as
+written on `eadf5bb` — reads failing, type, *exhaust the retry budget*, then let the folder answer
+(scratchpad `jx/probes/p1_owed.mjs`: 16 as expected, **9 not**):
+
+| arm | measured on `eadf5bb` |
+|---|---|
+| A4 the screen once the toast had gone | **nothing** — not one line said anything was owed |
+| A5 the folder answers, nothing typed, 3 s later | still owed (`pendingCount` 1), **no timer armed, nothing queued**, the share without the value |
+| A2b the hub gate | "Stay, and Reco keeps trying on its own; the moment the folder answers they are saved" — a promise about the loop A5 shows did not exist |
+| B1–B3 a comment the folder refused | `pendingCount()` **0**, the gate returned true without asking, and the **Hub button left** with the comment only in the window it closed — not journalled, because T-S10-9 covers typed values only |
+| B4 the folder answers | the comment never reached it |
+| C2 a split values file latched at boot (F17) | "the values typed into that template are **NOT being kept**" — while the journal held them and the next boot put them back (C1, C3) |
+| C5 a boot that still could not write them | a **green** toast: "1 value(s) kept on this PC were sent to the shared folder" — `landed: 0` |
+
+X1d/X1e, which the Test says "already pin the second half", let the folder answer 60 ms after the
+typing — inside the 4.5 s budget. They never measured the case this Test names.
+
+**What was built.**
+
+- **`AppState.pendingCount()` counts a refused whole-file key** (`AppState._refusedKeys()`: its
+  snapshot is null and it is not latched read-only), so both doors ask about a refused comment,
+  group, offset, template edit or session.
+- **The note** — `#owedNote` in the header beside the Hub button: *"⚠ N change(s) not saved to the
+  shared folder yet"*, N being the number both doors name, with a **Try now** button. It is up only
+  while something is owed *because the folder refused it* (`Store.owedFailing()`, a merge write's
+  `failed` flag set in `_mergeJob`'s `finally`, or a refused key); a save merely on its way does not
+  raise it. It is painted at the end of every queued job, coalesced to one paint per tick.
+- **The beat** — one `AppState.flush()` every `App.OWED_RETRY_MS` (30 s) while the note is up: the
+  same flush the Hub button starts with, one attempt per owed file. The paint arms it and the paint
+  clears it, so a session whose folder never refuses anything has no timer at all.
+- **Three sentences made true**: the gate names the beat's period instead of "the moment"; the
+  latched-file toast says what is typed is kept on this PC and offered back; the replay says per
+  value what landed (green) and what did not (red, and still kept).
+
+**The test** — `run_store_e2e` **`[108] R39`**, 22 checks: the ticket's Test first (R39b–R39e and
+R39h), then one arm per design claim. Mutation grid below. Handover §39.
+
+**Mutation grid** (scratchpad `jx/mut/run6.py`, 20 mutations × the 22 checks of the section's own
+probe, `jx/probes/p3_sect.mjs`): **19 measured on the first pass**, and the twentieth measured
+nothing because the line was redundant.
+
+| mutation | went red |
+| --- | --- |
+| M1 a refused whole-file key is not counted | R39j, k, l |
+| M2 a merge write never records that it failed | R39c, f, g, h, o |
+| M3 the note goes up for anything pending | R39a |
+| M4 the paint never arms the beat | R39f, g, h, i, l |
+| M5 the beat is armed at the merge debounce | R39f, n, o |
+| M6 the beat restarts the fast retry budget | R39g (and the budget-spent premise) |
+| M7 the gate keeps its old promise | R39e |
+| M8 the latched file still says NOT being kept | R39p |
+| M9 the replay counts every value as written | R39q |
+| M10 a queued job does not tell the note to look again | R39c, f, g, h, j, l, m, n, o |
+| M11 Try now does not flush | R39n |
+| M12 the Try now button calls nothing | R39m, n |
+| M13 the paint never takes the note down | R39i, l, n, o, t |
+| M14 the note is never wired at boot | R39c, f, g, h, j, l, m, n, o |
+| M15 a key latched read-only is counted as refused | R39t |
+| M16 owedFailing never sees a merge failure | R39c, f, g, h, o |
+| M18 Try now does not paint before it reports | R39n |
+| M19 the beat does not flush | R39g, h, i, l |
+| M20 the replay names nothing that did not land | R39q |
+| ~~M17 the beat does not paint when it finishes~~ | **NONE** — and the line was the redundant one: the job the beat's flush runs repaints and re-arms on its own. Removed |
+
+**What is left** — **T-S10-34**: a key latched read-only *mid-session* (a colleague's half-write
+leaves `recoSessions.json` unparseable) keeps this window's changes to it in memory and is
+deliberately NOT counted (R39t), because no flush writes a latched key and a note or a gate that
+promised a retry would be false. What the window should say instead is a decision, not a fix.
 
 ## T-S10-7  ~~Every template field except the two flags is still last-writer-wins~~  **FIXED** (four more holes closed after the review)
 
@@ -4029,6 +4102,50 @@ field incremented at the one place the work happens, which a probe can read.
 
 **Test** The converted gate must stay green when the suite runs inside the full net on a loaded
 machine AND alone, which is the property the current one does not have.
+
+## T-S10-34  A key latched read-only mid-session keeps this window's later changes to it in memory, and nothing asks before they go
+
+**Where** `apps/Reco.html` `Store._readJsonFile` (latches a key on a PARSE failure),
+`Store._saveSessions` (reads `reco/recoSessions.json` through it), and `AppState._refusedKeys`,
+which deliberately leaves a latched key out of `pendingCount()`.
+
+**What** A colleague's half-write leaves a shared file unparseable in the middle of the day. This
+window's next save of that key reads it, keeps a copy under `reco/_corrupt/`, latches the key
+read-only for the rest of the session and says so once — a toast and a `Store.loadProblems` line:
+"nothing is being saved to it in this session". Everything this window changes in that key after
+that is kept in memory only. It is not counted, so neither door asks; it is not journalled —
+T-S10-9 journals typed values, not sessions or ledgers; and it is gone when the window closes. For
+`recoSessions` that is a reconciliation's matches, tags and states since the moment of the latch.
+
+**The same key, merge-written.** A ledger or a values file latched mid-session is the other shape,
+and its gap runs the opposite way. Intents buffered BEFORE the latch stay in `Store._merge`, so
+`Store.pendingCount()` counts them, the gate asks, and T-S10-6's note is up — and both say that
+Reco keeps trying, which `_flushMergeTimers` will never do, because it skips a latched key and a
+latched file. What that window holds is told, and then told something untrue about what happens
+next. (Values typed into added columns are journalled, so for that file the loss is not total.)
+
+**Found by** T-S10-6's round, which had to decide what its own count and note say about such a
+key. `[108] R39t` pins the half it decided: a latched key is **not** counted as something Reco is
+trying again, because no flush writes a latched key, and a note or a gate that promised a retry
+would be false. The mutation that counts it anyway turns R39t red.
+
+**Why it is only a ticket** What to say is a decision with no comfortable answer. Counting it
+gives a gate that asks for ever with nothing the operator can do but leave; journalling a session
+would put megabytes into `localStorage` (a 200,000-row session is 24.6 MiB — T-S10-31); and the
+operator's real remedy, repairing the file and reopening, throws away exactly the changes in
+question.
+
+**Fix** First, the honest sentence: `App._pendingLeaveOk` names a latched key whose in-memory value
+differs from what was last read from the folder, in a sentence of its own that promises nothing —
+"*N change(s) to <file> cannot be saved this session: the shared folder's copy is damaged. Leaving
+loses them.*" — and the note gets a second state with no Try now. Then, if wanted, a way out: an
+"export what this window holds" for that key, so the operator can keep it as a file while the
+folder's copy is repaired.
+
+**Test** R39t's fixture: damage `reco/recoSessions.json` mid-session, change a session, press Hub.
+Assert the gate asks, names the file as damaged, and does not say that Reco keeps trying; assert
+the note does not offer Try now. Control: a key that is merely REFUSED (the folder down, its file
+intact) is still counted and still tried again, as R39j–R39l pin today.
 
 ## T-S10-19  ~~A day file written before a key change hands its OLD keys back to any window, with no latch anywhere~~  **FIXED in round 8, reviewed, and then cleaned up** — the key rule's SIGNATURE is recorded on the row at mint time and carried through the day file; the remainder is T-S10-25
 

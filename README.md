@@ -83,11 +83,14 @@ which file they typed it into, and whether it is reaching the screen right now. 
 one for everybody and it cannot be got back. Details: handover §5b.
 
 One honest limit. "On the shared folder" means Reco has to be able to write to it. If the folder
-stops answering, your typing is held in this window, Reco tells you so while you type and keeps
-retrying on its own, and both ways out of the app — the hub button and closing the window — ask
-first and name how many changes have not got there yet. If you answer *leave anyway*, those ones
-are gone: there is deliberately only one copy of a typed value. So if Reco says the folder is not
-answering, the right move is to leave it open. Handover §15.6.
+stops answering, your typing is held in this window. Reco tells you so while you type, a red note
+beside the Hub button says how many changes have not got there yet, and Reco tries again on its own
+every 30 seconds — or at once, with the note's **Try now** — until they land and the note goes.
+Both ways out of the app — the hub button and closing the window — ask first and name the count.
+Values typed into added columns are also kept on this PC, and the next time Reco starts here it
+offers to put them back, never over a colleague's newer value. Anything else — a comment, a group,
+a template edit, a session — is only in that window, so while the note is up the right move is to
+leave it open. Handover §15.6 and §39.
 
 ## Typing over a formula
 
