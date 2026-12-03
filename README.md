@@ -80,7 +80,11 @@ when it is reloaded.
 
 **Manage → Column Values** is the list: the row key, the column, the value, who typed it, when,
 which file they typed it into, and whether it is reaching the screen right now. **Remove** deletes
-one for everybody and it cannot be got back. Details: handover §5b.
+one for everybody and it cannot be got back. Above the list there is one line per column, saying
+how many values it holds. Its **Remove all** deletes every value typed into that column, on every
+row key, whether that key is loaded or not. It asks first, naming the count, and keeps any value on
+a key posted to the general ledger. It is also how a column the template no longer has, marked
+**column gone**, is emptied. Details: handover §5b and §40.
 
 One honest limit. "On the shared folder" means Reco has to be able to write to it. If the folder
 stops answering, your typing is held in this window. Reco tells you so while you type, a red note
@@ -105,6 +109,13 @@ the formula speak again instead of freezing a number that happens to match it to
 replaces a formula or a master lookup, what it replaced, what it reads now, what the formula would
 say today, who, when, and **↺ Revert** on every line. Nothing is written onto the row and no
 version row in `reco_data/` is touched, so the history still says what the file said.
+
+Unticking **Allow manual override per row** does not clear the overrides already typed. Each one is
+a decision somebody made about that invoice, so it keeps applying, and the panel marks its column
+**box off**. To clear them, use the line for that column above the list: **↺ Revert all** reverts
+every override on the column, on every row key, in one go. It asks first, naming the count, and
+keeps any on a key posted to the general ledger. If a colleague changes one of them while yours is
+being saved, theirs is kept, and Reco says which. Details: handover §40.
 
 Three refusals, each saying why on screen:
 

@@ -10759,6 +10759,7 @@ const PORT_R36  = 21554;   // R36 T-F1-1: the row-id memo is verified
 const PORT_R37  = 21558;   // R37 importBackup: what a restore moves
 const PORT_R38  = 21562;   // R38 T-S10-24: the replay names lines under a moved rule (uses +1 too)
 const PORT_R39  = 21566;   // R39 T-S10-6: what the folder refused is counted, shown and tried again
+const PORT_R40  = 21570;   // R40 T-26-3: every override and typed value on one column, cleared in one go
 
 const R19_SETTLE = `await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
     if (typeof Versioning.flushQueue === 'function') await Versioning.flushQueue();`;
@@ -20230,6 +20231,553 @@ section(108, 'R39 T-S10-6 — what the folder refused is counted, shown, and tri
     .filter(e => !/Could not save|did not answer|could not be read|could not be parsed|damaged|owed retry failed|Save failed/.test(e));
   check(errs.length === 0, 'R39s no page or console error beyond the outage this section stages', errs.slice(0, 5));
   await C.ctx.close();
+}
+
+/* ====================================================================
+   [109] R40 / T-26-3 — EVERY OVERRIDE, AND EVERY TYPED VALUE, ON ONE
+   COLUMN, CLEARED IN ONE GO.
+
+   RC-7 says a record written while a column's override box was ticked KEEPS
+   APPLYING after the box is cleared - a number a preparer signed off is not
+   quietly recomputed - and the untick said so, then sent the template owner
+   to "Revert them one by one". The panel had one Revert per key and nothing
+   per column. Run first on a096e66 (scratchpad jy/probes/p1_bulk.mjs): 6 as
+   expected - the five premises and no page error - and 40 not.
+
+   THE TICKET'S TEST FIRST - R40a1, a3 and a4 - and then what a bulk delete
+   over shared records has to get right that the ticket does not say:
+     RC-5   a key posted to the general ledger keeps its record, and the
+            confirm names it (R40a5, a7, d2) - every other delete route does;
+     KIND   "Revert all" leaves a TYPED value on the same column alone, and
+            "Remove all" leaves an override alone (R40a9, e2). A custom column
+            converted to a formula keeps its typed values, so one column can
+            hold both. The primitive the ticket names, _dropExtraValueCols, is
+            kind-blind: routed through it (M1) sixteen checks go red;
+     RACE   a record a colleague CHANGED or ADDED between the click and this
+            window's write is not what the confirm counted, so it stays
+            (R40c2, c3) and the window says which one (R40c4);
+     LATCH  a values file this window cannot write is refused BEFORE memory
+            loses anything (R40g1, h1). mergeWrite refuses as well, but only
+            after the screen has dropped records the file still holds;
+     WORDS  both untick toasts name the new control (R40x1, x2).
+
+   THE REPAINT WAITS FOR THE WRITE (R40a11, c5), because the write decides
+   what the column holds - a colleague's record kept above is back in memory
+   only once the merge has run - and it is skipped once the person has left
+   the reco page (R40e3), because Reco.refreshGrid navigates there.
+
+   MUTATION GRID: scratchpad/jy/mut/run7.py, 28 mutations x the 46 checks of
+   the section's own probe. Every one turned at least one check red:
+
+     M1  the clear goes through the kind-blind column drop     -> a5,a9,a13,c2-c5,d0a,d2,d3,e1-e3,f1,h1
+     M2  the list is not filtered by kind                      -> a6,a8,a9,a12,d0a,e1,e3,f2,g1
+     M3  a posted key is not kept                              -> a5-a8,a12,a13,d2,d3,d5,f1
+     M4  the stamp is not compared at the write                -> c2,c4,c5,e2,h1
+     M5  what goes is decided at the write                     -> c2,c3,c4,c5,e2,h1
+     M6  no refusal for a file latched mid-session             -> g1,g2
+     M7  no refusal for a split file latched at boot           -> h1,h2
+     M8  the repaint after the write is not guarded            -> e3
+     M9  no repaint after the write                            -> a11,c5
+     M10 the repaint happens at the click, not after the write -> c5
+     M11 no note when a colleague's change was kept            -> c4
+     M12 the confirm is not asked                              -> a6-a8,b1,c2-c5,d5,e2,h1
+     M13 the Overrides button counts the posted ones too       -> a0,a13
+     M14 the Values button counts the posted ones too          -> d0
+     M15 no box-off badge on the column row                    -> a0
+     M16 the confirm says nothing of what is on screen         -> a8
+     M17 the toast does not mention the posted ones kept       -> a12
+     M18 no refusal when everything left is posted             -> f1
+     M19 the override untick keeps its old sentence            -> x1
+     M20 the carry untick keeps its old sentence               -> x2
+     M21 the Overrides panel has no column rows                -> a0-a13,b1,c1-c5,f1
+     M22 the panel is not redrawn after the click              -> a13
+     M23 the column rows do not count posted keys              -> a0,a13,d0
+     M24 the column rows are not in template order             -> d0a
+     M25 no column-gone badge on the Values row                -> d0b
+     M26 no answer for a column with nothing of that kind left -> f2
+     M27 memory is only changed by the merge, not at the click -> a13
+     M28 every listed record is reported as kept by a colleague -> a12
+   ==================================================================== */
+
+section(109, 'R40 T-26-3 — every override, and every typed value, on one column cleared in one go');
+{
+  const RB = makeRoot('share-r40');
+  const brRB = await startBridge(RB.root, PORT_R40); procs.push(brRB.proc);
+  const VF = 'reco/extraValueMaster.json';
+  const SPLIT = 'reco/extraValues/TPL_C.json';
+  const ev = (w, src, arg) => w.page.evaluate(src + '(' + JSON.stringify(arg === undefined ? null : arg) + ')');
+  const recOf = (tid, pk, col) => {
+    const d = diskJson(RB.root, VF);
+    const r = d && d[tid] && d[tid][pk] ? d[tid][pk][col] : null;
+    return r ? r.k + ':' + r.v : null;
+  };
+  const R40_MKTPL = `(async function (arg) {
+    const [ID, docs, extras] = arg;
+    RecoTemplate.create();
+    const t = RecoTemplate._editing;
+    t.id = ID; t.name = ID;
+    t.columns = ['Invoice', 'Base'].map(c => ({ name: c, label: c, formats: [], isValue: c === 'Base', isDate: false }));
+    t.valueColumn = 'Base'; t.displayColumns = ['Invoice', 'Base'];
+    t.additionalColumns = extras.map(e => Object.assign({ _cid: U.uid() }, e));
+    t.primaryKeys = ['Invoice'];
+    const rc = window.confirm; window.confirm = () => true;
+    try { await RecoTemplate.saveTemplate(); } finally { window.confirm = rc; }
+    const live = AppState.recoTemplates.find(x => x.id === ID);
+    RecoTemplate.open(ID); App.closeModal(); AppState.activeRecoId = ID;
+    const rc2 = window.confirm; window.confirm = () => true;
+    try { await Reco.ingestData(live, docs.map(d => ({ Invoice: d[0], Base: String(d[1]) })), ['Invoice', 'Base']); }
+    finally { window.confirm = rc2; }
+    App.closeModal();
+    await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+    return ((AppState.recoSessions[ID] || {}).data || []).map(r => r._pk);
+  })`;
+
+  /* A value through the grid's own door: a typed value, or (ov) an override. */
+  const R40_SETV = `(async function (arg) {
+    const [tid, pk, col, v, ov] = arg;
+    AppState.activeRecoId = tid;
+    const tpl = AppState.recoTemplates.find(x => x.id === tid);
+    const sess = AppState.recoSessions[tid];
+    const row = sess.data.find(r => r._pk === pk);
+    const opts = { source: 'grid', trusted: true };
+    if (ov) opts.schema = Reco._ovSchema(tpl, sess);
+    const res = await Reco.applyEdits(tpl, sess, [{ row, col, value: v }], opts);
+    await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+    const r = (((AppState.extraValueMaster || {})[tid] || {})[pk] || {})[col];
+    return { applied: res && res.applied,
+             rejected: ((res && res.rejected) || []).map(x => x.reason + ': ' + x.message),
+             rec: r ? r.k + ':' + r.v : null };
+  })`;
+
+  const R40_EDITOR = `(async function (arg) {
+    const [tid, fnSrc] = arg;
+    RecoTemplate.edit(tid);
+    const ed = RecoTemplate._editing;
+    const re = RecoTemplate.renderEditor; RecoTemplate.renderEditor = function () {};
+    window.__toasts = [];
+    try { (new Function('ed', fnSrc))(ed); } finally { RecoTemplate.renderEditor = re; }
+    const toasts = (window.__toasts || []).map(x => x.kind + ': ' + x.msg);
+    const rc = window.confirm; window.confirm = () => true;
+    try { await RecoTemplate.saveTemplate(); } finally { window.confirm = rc; }
+    await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+    await new Promise(r => setTimeout(r, 120));
+    RecoTemplate.open(tid); App.closeModal(); AppState.activeRecoId = tid;
+    const live = AppState.recoTemplates.find(x => x.id === tid);
+    return { toasts,
+             cols: live.additionalColumns.map(a => a.name + '/' + (a.type || 'custom')
+               + (a.allowOverride ? '/ov' : '') + (a.carryForward ? '/cf' : '')) };
+  })`;
+
+  /* The posted key, the way commitEntryFromPreview leaves it (as O4 does). */
+  const R40_POST = `(function (arg) {
+    const [tid, pk] = arg;
+    const sess = AppState.recoSessions[tid];
+    const row = sess.data.find(r => r._pk === pk);
+    AppState.entryHistory[tid] = [{ accountingId: 'AEG-BULK-1', createdAt: new Date().toISOString(),
+      createdBy: 'tester', postedPks: [pk], sourceRowIds: [row._id], specialJvs: [] }];
+    Reco._postedIdxReset();
+    return Reco._postedDeleteBlock(tid, pk, 'That override');
+  })`;
+
+  const R40_UNLOAD = `(function (arg) {
+    const [tid, pk] = arg;
+    const sess = AppState.recoSessions[tid];
+    sess.data = sess.data.filter(r => r._pk !== pk);
+    return sess.data.map(r => r._pk);
+  })`;
+
+  /* THE GRID IS ON SCREEN under the panel, which is where a person is when they
+     open it from the reco page - so a repaint can be read without navigating. */
+  const R40_NAV = `(async function (arg) {
+    App.closeModal();
+    AppState.activeRecoId = arg; AppState.activeSubSection = 'reco';
+    App.navigate('reco');
+    await new Promise(r => setTimeout(r, 80));
+    return !!document.querySelector('tbody tr[data-rid]');
+  })`;
+
+  const R40_PANEL = `(function (arg) {
+    const [tid, which] = arg;
+    AppState.activeRecoId = tid;
+    if (which === 'ov') Reco.openOverridesModal(); else Reco.openValuesModal();
+    const body = document.getElementById('appModalBody');
+    const rows = Array.from(body ? body.querySelectorAll('tr[data-bycol]') : []).map(tr => {
+      const b = tr.querySelector('button');
+      return { col: tr.getAttribute('data-bycol'), text: tr.innerText.replace(/\\s+/g, ' ').trim(),
+               btn: b ? b.textContent.trim() : null, onclick: b ? b.getAttribute('onclick') : null };
+    });
+    App.closeModal();
+    return rows;
+  })`;
+
+  /* Click the per-column button IN THE PANEL, answering its confirm. */
+  const R40_CLICK = `(async function (arg) {
+    const [tid, which, col, answer, leave] = arg;
+    AppState.activeRecoId = tid;
+    if (which === 'ov') Reco.openOverridesModal(); else Reco.openValuesModal();
+    const body = document.getElementById('appModalBody');
+    const tr = body && Array.from(body.querySelectorAll('tr[data-bycol]')).find(x => x.getAttribute('data-bycol') === col);
+    const btn = tr && tr.querySelector('button');
+    window.__toasts = [];
+    const asked = []; const rc = window.confirm;
+    window.confirm = q => { asked.push(String(q)); return answer; };
+    let clicked = false;
+    try { if (btn) { btn.click(); clicked = true; } } finally { window.confirm = rc; }
+    if (leave) { App.closeModal(); App.navigate('home'); }
+    const pageBefore = AppState.currentPage;
+    await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+    await new Promise(r => setTimeout(r, 80));
+    /* THE PANEL AS THE CLICK LEFT IT - not reopened, so what is read here is
+       what the person is looking at. */
+    const open = document.getElementById('appModal').classList.contains('show');
+    const panelAfter = open ? Array.from(document.querySelectorAll('#appModalBody tr[data-bycol]')).map(tr => {
+      const b = tr.querySelector('button');
+      return { col: tr.getAttribute('data-bycol'), text: tr.innerText.replace(/\\s+/g, ' ').trim(),
+               btn: b ? b.textContent.trim() : null };
+    }) : null;
+    return { clicked, asked, toasts: (window.__toasts || []).map(x => x.kind + ': ' + x.msg),
+             pageBefore, page: AppState.currentPage, panelAfter };
+  })`;
+
+  /* The same click, with a COLLEAGUE writing the file between this window's
+     click and its merge: one listed record CHANGED (newer stamp, new value) and
+     one record ADDED on a key the confirm never listed. MERGE_DELAY is widened
+     for the click only, so the colleague's write is certainly first. */
+  const R40_CLICK_RACE = `(async function (arg) {
+    const [tid, col, changePk, addPk] = arg;
+    const api = window.pywebview.api;
+    const VF = 'reco/extraValueMaster.json';
+    const disk = JSON.parse(await api.read_file(VF));
+    AppState.activeRecoId = tid;
+    Reco.openOverridesModal();
+    const body = document.getElementById('appModalBody');
+    const tr = body && Array.from(body.querySelectorAll('tr[data-bycol]')).find(x => x.getAttribute('data-bycol') === col);
+    const btn = tr && tr.querySelector('button');
+    window.__toasts = [];
+    const asked = []; const rc = window.confirm;
+    window.confirm = q => { asked.push(String(q)); return true; };
+    const md = Store.MERGE_DELAY; Store.MERGE_DELAY = 3000;
+    let clicked = false;
+    try { if (btn) { btn.click(); clicked = true; } } finally { window.confirm = rc; Store.MERGE_DELAY = md; }
+    const t = disk[tid];
+    const old = t[changePk][col];
+    const later = new Date(Date.now() + 5000).toISOString();
+    t[changePk][col] = Object.assign({}, old, { v: '2299', by: 'colleague', at: later });
+    (t[addPk] || (t[addPk] = {}))[col] = Object.assign({}, old, { v: '8899', by: 'colleague', at: later });
+    await api.write_file(VF, JSON.stringify(disk));
+    await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+    await new Promise(r => setTimeout(r, 120));
+    return { clicked, asked, toasts: (window.__toasts || []).map(x => x.kind + ': ' + x.msg) };
+  })`;
+
+  /* What the grid under the panel shows NOW, without navigating. */
+  const R40_CELL = `(function (arg) {
+    const [tid, pk, col] = arg;
+    const tpl = AppState.recoTemplates.find(x => x.id === tid);
+    const sess = AppState.recoSessions[tid];
+    const row = sess.data.find(r => r._pk === pk);
+    const tr = row && document.querySelector('tbody tr[data-rid="' + CSS.escape(row._id) + '"]');
+    const td = tr && tr.querySelector('td[data-col="' + CSS.escape(col) + '"]');
+    const th = document.querySelector('thead th[data-col="' + CSS.escape(col) + '"] .ov-count');
+    Reco._fullPass(); let full; try { full = Reco.rowFull(tpl, sess, row); } finally { Reco._fullEnd(); }
+    return { cell: td ? td.innerText.trim() : null, value: full ? String(full[col]) : null,
+             badge: th ? th.textContent.trim() : null };
+  })`;
+
+  const R40_MEM = `(function (arg) {
+    const [tid, pk, col] = arg;
+    const r = (((AppState.extraValueMaster || {})[tid] || {})[pk] || {})[col];
+    return r ? r.k + ':' + r.v : null;
+  })`;
+
+  const R40_CALL = `(async function (arg) {
+    const [tid, fn, col] = arg;
+    AppState.activeRecoId = tid;
+    window.__toasts = [];
+    const asked = []; const rc = window.confirm;
+    window.confirm = q => { asked.push(String(q)); return true; };
+    let had = typeof Reco[fn] === 'function';
+    try { if (had) Reco[fn](col); } finally { window.confirm = rc; }
+    await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+    await new Promise(r => setTimeout(r, 80));
+    App.closeModal();
+    return { had, asked, toasts: (window.__toasts || []).map(x => x.kind + ': ' + x.msg) };
+  })`;
+
+  let pg = null, pg2 = null;
+  try {
+    pg = await openReco(browser, brRB);
+
+    /* ---------------- FIXTURE ---------------- */
+    await ev(pg, R40_MKTPL, ['TPL_D', [['INV-1', 10]],
+      [{ name: 'Net', type: 'formula', formula: 'NUM({Base})*2', allowOverride: true }]]);
+    const dSet = await ev(pg, R40_SETV, ['TPL_D', 'INV-1', 'Net', '4444', true]);
+    const cPks = await ev(pg, R40_MKTPL, ['TPL_C',
+      [['INV-1', 10], ['INV-2', 20], ['INV-3', 30], ['INV-4', 40], ['INV-5', 50], ['INV-8', 80]],
+      [{ name: 'Net', type: 'custom' }, { name: 'Fee', type: 'custom' }, { name: 'Note', type: 'custom' },
+       { name: 'Tag', type: 'custom', carryForward: true }]]);
+    const legacy = [await ev(pg, R40_SETV, ['TPL_C', 'INV-4', 'Net', 'legacy', false]),
+                    await ev(pg, R40_SETV, ['TPL_C', 'INV-4', 'Fee', 'legacy-fee', false])];
+    const conv = await ev(pg, R40_EDITOR, ['TPL_C', `
+      ['Net', 'Fee'].forEach((n, k) => {
+        const i = ed.additionalColumns.findIndex(a => a.name === n);
+        ed.additionalColumns[i].type = 'formula';
+        ed.additionalColumns[i].formula = k ? 'NUM({Base})+1' : 'NUM({Base})*2';
+        RecoTemplate.toggleOverride(i, true);
+      });`]);
+    const sets = [];
+    for (const [pk, v] of [['INV-1', '1000'], ['INV-2', '2000'], ['INV-3', '3000'], ['INV-8', '8000']])
+      sets.push(await ev(pg, R40_SETV, ['TPL_C', pk, 'Net', v, true]));
+    for (const [pk, v] of [['INV-1', '111'], ['INV-2', '222'], ['INV-5', '555']])
+      sets.push(await ev(pg, R40_SETV, ['TPL_C', pk, 'Fee', v, true]));
+    sets.push(await ev(pg, R40_SETV, ['TPL_C', 'INV-1', 'Note', 'chase', false]));
+    for (const [pk, v] of [['INV-1', 't1'], ['INV-2', 't2'], ['INV-3', 't3'], ['INV-8', 't8']])
+      sets.push(await ev(pg, R40_SETV, ['TPL_C', pk, 'Tag', v, false]));
+    /* A TYPED VALUE UNDER A NAME THE TEMPLATE NO LONGER HAS - the shape an
+       older build or a rename that could not move its values leaves behind
+       (#30's "column gone"). Written the way the store writes, memory then file. */
+    const gone = await pg.page.evaluate(async () => {
+      const apply = map => { const t = map.TPL_C || (map.TPL_C = {});
+        (t['INV-5'] || (t['INV-5'] = {})).OldCol = { k: 'typed', v: 'old', ds: '', by: 'older build',
+                                                     at: '2025-01-01T00:00:00.000Z' }; };
+      apply(AppState.extraValueMaster);
+      await Reco._extraValueFlush('TPL_C', apply);
+      return !!AppState.extraValueMaster.TPL_C['INV-5'].OldCol;
+    });
+    const block = await ev(pg, R40_POST, ['TPL_C', 'INV-3']);
+    const offOv = await ev(pg, R40_EDITOR, ['TPL_C', `
+      RecoTemplate.toggleOverride(ed.additionalColumns.findIndex(a => a.name === 'Net'), false);`]);
+    const offCf = await ev(pg, R40_EDITOR, ['TPL_C', `
+      RecoTemplate.toggleCarry(ed.additionalColumns.findIndex(a => a.name === 'Tag'), false);`]);
+    const loaded = await ev(pg, R40_UNLOAD, ['TPL_C', 'INV-8']);
+    note('fixture', { dSet, cPks, legacy, conv: conv.cols, sets: sets.map(s => s.rec + (s.rejected.length ? ' ' + s.rejected : '')),
+                      block: !!block, offOv: offOv.cols, offCf: offCf.cols, loaded });
+    check(conv.cols.join(',') === 'Net/formula/ov,Fee/formula/ov,Note/custom,Tag/custom/cf'
+          && legacy.every(x => /^typed:/.test(x.rec))
+          && recOf('TPL_C', 'INV-4', 'Net') === 'typed:legacy' && recOf('TPL_C', 'INV-4', 'Fee') === 'typed:legacy-fee',
+      'R40 premise: Net and Fee are overridable formulas that STILL hold the typed value each had as a custom column',
+      { conv: conv.cols, net4: recOf('TPL_C', 'INV-4', 'Net'), fee4: recOf('TPL_C', 'INV-4', 'Fee') });
+    check(['INV-1', 'INV-2', 'INV-3', 'INV-8'].every(pk => /^override:/.test(recOf('TPL_C', pk, 'Net') || ''))
+          && ['INV-1', 'INV-2', 'INV-5'].every(pk => /^override:/.test(recOf('TPL_C', pk, 'Fee') || ''))
+          && recOf('TPL_D', 'INV-1', 'Net') === 'override:4444',
+      'R40 premise: four overrides on Net, three on Fee, and TPL_D\'s Net override, all ON THE FILE');
+    check(!!block && /AEG-BULK-1/.test(block) && offOv.cols.indexOf('Net/formula') !== -1
+          && offCf.cols.indexOf('Tag/custom') !== -1 && loaded.indexOf('INV-8') === -1,
+      'R40 premise: INV-3 is posted, Net\'s override box is OFF, Tag\'s carry box is OFF, INV-8 is not loaded',
+      { block, offOv: offOv.cols, offCf: offCf.cols, loaded });
+
+    /* ---------------- X: THE TWO UNTICK SENTENCES ---------------- */
+    note('override untick toast', offOv.toasts);
+    note('carry untick toast', offCf.toasts);
+    check(offOv.toasts.some(m => /KEEP APPLYING/.test(m) && /Revert all/.test(m) && !/one by one/.test(m)),
+      'R40x1 unticking the override box names the per-column "Revert all" instead of sending the owner to '
+      + 'revert them one by one', offOv.toasts);
+    check(offCf.toasts.some(m => /Nothing is cleared/.test(m) && /Remove all/.test(m)),
+      'R40x2 unticking the carry box says where all of that column\'s values can be removed at once',
+      offCf.toasts);
+
+    /* ---------------- A: THE TICKET'S TEST ---------------- */
+    const onGrid = await ev(pg, R40_NAV, 'TPL_C');
+    const panA = await ev(pg, R40_PANEL, ['TPL_C', 'ov']);
+    note('Overrides panel, by column', panA);
+    const netRow = panA.find(r => r.col === 'Net') || {};
+    check(onGrid && /box off/i.test(netRow.text || '') && /\b4\b/.test(netRow.text || '')
+          && /Revert all 3/.test(netRow.btn || '')
+          && /Reco\.revertOverrideColumn\('Net'\)/.test(netRow.onclick || ''),
+      'R40a0 the Overrides panel has a row for Net saying "box off" and 4 stored, with a button that reverts '
+      + 'the 3 that are not posted', netRow);
+    const beforeA = await ev(pg, R40_CELL, ['TPL_C', 'INV-1', 'Net']);
+    await resetLog(brRB);
+    const clkA = await ev(pg, R40_CLICK, ['TPL_C', 'ov', 'Net', true]);
+    const wA = writesOf(await callLog(brRB), VF);
+    const afterA = await ev(pg, R40_CELL, ['TPL_C', 'INV-1', 'Net']);
+    note('A click', { clkA, wA, beforeA, afterA });
+    check(recOf('TPL_C', 'INV-1', 'Net') === null && recOf('TPL_C', 'INV-2', 'Net') === null,
+      'R40a1 (THE TICKET) both overrides on the loaded keys are GONE FROM THE FILE',
+      { i1: recOf('TPL_C', 'INV-1', 'Net'), i2: recOf('TPL_C', 'INV-2', 'Net') });
+    check(recOf('TPL_C', 'INV-8', 'Net') === null,
+      'R40a2 and so is the one on INV-8, which is not loaded: this is every key on the column, not every row '
+      + 'on screen', recOf('TPL_C', 'INV-8', 'Net'));
+    const ranA = recOf('TPL_C', 'INV-1', 'Net') === null;      // the present clause: the clear RAN
+    check(ranA && recOf('TPL_C', 'INV-1', 'Fee') === 'override:111' && recOf('TPL_C', 'INV-1', 'Note') === 'typed:chase'
+          && recOf('TPL_C', 'INV-1', 'Tag') === 'typed:t1',
+      'R40a3 (THE TICKET) the records on OTHER columns of the same key are untouched - an override (Fee) and '
+      + 'two typed values (Note, Tag)',
+      { fee: recOf('TPL_C', 'INV-1', 'Fee'), note: recOf('TPL_C', 'INV-1', 'Note'), tag: recOf('TPL_C', 'INV-1', 'Tag') });
+    check(wA === 1,
+      'R40a4 (THE TICKET) the values file was written ONCE for the whole column', { writes: wA });
+    check(ranA && recOf('TPL_C', 'INV-3', 'Net') === 'override:3000',
+      'R40a5 (RC-5) the override on INV-3, which is posted to the ledger, is KEPT - it is the number the entry '
+      + 'was posted with', recOf('TPL_C', 'INV-3', 'Net'));
+    const qA = clkA.asked[0] || '';
+    check(/Revert all 3 override/.test(qA) && /"Net"/.test(qA),
+      'R40a6 the confirm names the count that will go and the column', qA);
+    check(/INV-3/.test(qA) && /ledger/i.test(qA),
+      'R40a7 ...and names the posted key it is keeping, and why', qA);
+    check(/2 of them are on rows in the data on screen/.test(qA),
+      'R40a8 ...and how many of them are on rows on screen right now (2 - INV-8 is not loaded)', qA);
+    check(ranA && recOf('TPL_C', 'INV-4', 'Net') === 'typed:legacy',
+      'R40a9 (KIND) the TYPED value on the same column is untouched - "revert all overrides" is not '
+      + '"delete everything in this column", which is what Reco._dropExtraValueCols does',
+      recOf('TPL_C', 'INV-4', 'Net'));
+    check(ranA && recOf('TPL_D', 'INV-1', 'Net') === 'override:4444',
+      'R40a10 another reconciliation\'s override on a column with the same name, in the same file, is untouched',
+      recOf('TPL_D', 'INV-1', 'Net'));
+    check(beforeA.value === '1000' && afterA.value === '20' && afterA.cell === '20',
+      'R40a11 the grid under the panel reads the formula again (20) without anybody navigating', { beforeA, afterA });
+    check(clkA.toasts.some(m => /^success/.test(m) && /3 override/.test(m) && /Net/.test(m) && /posted/.test(m))
+          && !clkA.toasts.some(m => /somebody else/.test(m)),
+      'R40a12 the toast says how many went and that one posted was kept - and, with nobody else writing, says '
+      + 'nothing about somebody else', clkA.toasts);
+    const netRow2 = (clkA.panelAfter || []).find(r => r.col === 'Net') || {};
+    check(/\b1\b/.test(netRow2.text || '') && /posted/.test(netRow2.text || '') && netRow2.btn === null,
+      'R40a13 the panel the person is looking at now says 1 on Net, posted, with no button: there is nothing '
+      + 'left it may revert', { netRow2, open: !!clkA.panelAfter });
+
+    /* ---------------- B: THE CONFIRM DECLINED ---------------- */
+    await resetLog(brRB);
+    const clkB = await ev(pg, R40_CLICK, ['TPL_C', 'ov', 'Fee', false]);
+    const wB = writesOf(await callLog(brRB), VF);
+    check(clkB.clicked && clkB.asked.length === 1 && wB === 0
+          && ['INV-1', 'INV-2', 'INV-5'].every(pk => /^override:/.test(recOf('TPL_C', pk, 'Fee') || '')),
+      'R40b1 answering No writes nothing and every Fee override is still on the file',
+      { clicked: clkB.clicked, asked: clkB.asked.length, writes: wB });
+
+    /* ---------------- C: A COLLEAGUE, BETWEEN THE CLICK AND THE WRITE ---------------- */
+    await ev(pg, R40_NAV, 'TPL_C');
+    const clkC = await ev(pg, R40_CLICK_RACE, ['TPL_C', 'Fee', 'INV-2', 'INV-8']);
+    const cellC = await ev(pg, R40_CELL, ['TPL_C', 'INV-1', 'Fee']);
+    note('C click', { clkC, cellC });
+    check(recOf('TPL_C', 'INV-1', 'Fee') === null && recOf('TPL_C', 'INV-5', 'Fee') === null,
+      'R40c1 the two Fee overrides nobody else touched are gone',
+      { i1: recOf('TPL_C', 'INV-1', 'Fee'), i5: recOf('TPL_C', 'INV-5', 'Fee') });
+    const ranC = recOf('TPL_C', 'INV-1', 'Fee') === null && recOf('TPL_C', 'INV-5', 'Fee') === null;
+    check(ranC && recOf('TPL_C', 'INV-2', 'Fee') === 'override:2299',
+      'R40c2 (RACE) the one a colleague CHANGED after the confirm was counted is KEPT, with the colleague\'s value',
+      recOf('TPL_C', 'INV-2', 'Fee'));
+    check(ranC && recOf('TPL_C', 'INV-8', 'Fee') === 'override:8899',
+      'R40c3 (RACE) the one a colleague ADDED on a key the confirm never listed is KEPT',
+      recOf('TPL_C', 'INV-8', 'Fee'));
+    check(clkC.toasts.some(m => /INV-2/.test(m) && /somebody else|someone else|colleague/i.test(m)),
+      'R40c4 and the window says which one was kept because somebody else changed it', clkC.toasts);
+    check(cellC.badge === '↺ 2',
+      'R40c5 the Fee column header counts what the FILE now holds (2), not what the click alone left (0)', cellC);
+
+    /* ---------------- D: THE VALUES PANEL, A CARRY COLUMN WHOSE BOX WAS TURNED OFF ---------------- */
+    const panD = await ev(pg, R40_PANEL, ['TPL_C', 'val']);
+    note('Values panel, by column', panD);
+    const tagRow = panD.find(r => r.col === 'Tag') || {};
+    check(panD.map(r => r.col).join(',') === 'Net,Fee,Note,Tag,OldCol',
+      'R40d0a the rows are in the template\'s column order, then the column it no longer has - not in the order '
+      + 'values happened to be typed', panD.map(r => r.col));
+    const goneRow = panD.find(r => r.col === 'OldCol') || {};
+    check(gone && /column gone/i.test(goneRow.text || '') && /Remove all 1/.test(goneRow.btn || ''),
+      'R40d0b a column the template no longer has is listed as "column gone", with its own Remove all', goneRow);
+    check(/\b4\b/.test(tagRow.text || '') && /Remove all 3/.test(tagRow.btn || '')
+          && /Reco\.removeValueColumn\('Tag'\)/.test(tagRow.onclick || ''),
+      'R40d0 the Values panel has a row for Tag with 4 stored and a button that removes the 3 that are not posted',
+      tagRow);
+    await resetLog(brRB);
+    const clkD = await ev(pg, R40_CLICK, ['TPL_C', 'val', 'Tag', true]);
+    const wD = writesOf(await callLog(brRB), VF);
+    note('D click', { clkD, wD });
+    check(['INV-1', 'INV-2', 'INV-8'].every(pk => recOf('TPL_C', pk, 'Tag') === null),
+      'R40d1 every typed value on Tag is gone from the file, loaded key or not',
+      ['INV-1', 'INV-2', 'INV-8'].map(pk => recOf('TPL_C', pk, 'Tag')));
+    const ranD = recOf('TPL_C', 'INV-1', 'Tag') === null;
+    check(ranD && recOf('TPL_C', 'INV-3', 'Tag') === 'typed:t3',
+      'R40d2 (RC-5) the one on the posted key is kept', recOf('TPL_C', 'INV-3', 'Tag'));
+    check(ranD && recOf('TPL_C', 'INV-1', 'Note') === 'typed:chase' && recOf('TPL_C', 'INV-3', 'Net') === 'override:3000',
+      'R40d3 values on other columns are untouched', { note: recOf('TPL_C', 'INV-1', 'Note'), net3: recOf('TPL_C', 'INV-3', 'Net') });
+    check(wD === 1, 'R40d4 one write', { writes: wD });
+    const qD = clkD.asked[0] || '';
+    check(/Remove all 3 value/.test(qD) && /"Tag"/.test(qD) && /INV-3/.test(qD) && /cannot be got back|cannot be undone/.test(qD),
+      'R40d5 the confirm names the count, the column, the posted key kept, and that this cannot be undone', qD);
+
+    const clkD6 = await ev(pg, R40_CLICK, ['TPL_C', 'val', 'OldCol', true]);
+    check(clkD6.clicked && recOf('TPL_C', 'INV-5', 'OldCol') === null,
+      'R40d6 and that column gone is emptied the same way - nothing else in the app can show or clear it',
+      { clicked: clkD6.clicked, v: recOf('TPL_C', 'INV-5', 'OldCol') });
+
+    /* ---------------- E: THE VALUES PANEL LEAVES AN OVERRIDE ALONE ---------------- */
+    /* The person leaves for the home page the moment they have clicked, before
+       the shared folder has answered - which on a slow folder is seconds. */
+    const clkE = await ev(pg, R40_CLICK, ['TPL_C', 'val', 'Fee', true, true]);
+    check(clkE.clicked && recOf('TPL_C', 'INV-4', 'Fee') === null,
+      'R40e1 "Remove all" on Fee in the Values panel removes the typed value on Fee', { clicked: clkE.clicked, v: recOf('TPL_C', 'INV-4', 'Fee') });
+    check(recOf('TPL_C', 'INV-4', 'Fee') === null
+          && recOf('TPL_C', 'INV-2', 'Fee') === 'override:2299' && recOf('TPL_C', 'INV-8', 'Fee') === 'override:8899',
+      'R40e2 (KIND) and leaves the two OVERRIDES on Fee alone - those are the Overrides panel\'s to revert',
+      { i2: recOf('TPL_C', 'INV-2', 'Fee'), i8: recOf('TPL_C', 'INV-8', 'Fee') });
+    check(clkE.clicked && clkE.pageBefore === 'home' && clkE.page === 'home',
+      'R40e3 the repaint that waits for the write does not pull the person back to the reco page they left - '
+      + 'Reco.refreshGrid navigates there when it is not showing', { before: clkE.pageBefore, after: clkE.page });
+
+    /* ---------------- F: EVERYTHING LEFT IS POSTED ---------------- */
+    await resetLog(brRB);
+    const callF = await ev(pg, R40_CALL, ['TPL_C', 'revertOverrideColumn', 'Net']);
+    const wF = writesOf(await callLog(brRB), VF);
+    check(callF.had && callF.asked.length === 0 && wF === 0 && recOf('TPL_C', 'INV-3', 'Net') === 'override:3000'
+          && callF.toasts.some(m => /^error/.test(m) && /posted/.test(m) && /Reverse/.test(m)),
+      'R40f1 with only a posted override left, the action asks nothing, writes nothing and says to reverse the entry',
+      { callF, wF });
+
+    await resetLog(brRB);
+    const callF2 = await ev(pg, R40_CALL, ['TPL_C', 'revertOverrideColumn', 'Note']);
+    const wF2 = writesOf(await callLog(brRB), VF);
+    check(callF2.had && callF2.asked.length === 0 && wF2 === 0
+          && callF2.toasts.some(m => /^error/.test(m) && /No override\(s\) are stored on "Note"/.test(m)),
+      'R40f2 a column with no overrides left (a stale panel\'s button) says so - it does not blame the ledger',
+      { callF2, wF2 });
+
+    /* ---------------- G: THE VALUES FILE LATCHED READ-ONLY MID-SESSION ---------------- */
+    const goodMain = fs.readFileSync(path.join(RB.root, VF), 'utf8');
+    fs.writeFileSync(path.join(RB.root, VF), '{ "TPL_C": { broken');
+    const latch = await pg.page.evaluate(async () => {
+      Reco._dropExtraValueRec('TPL_C', '__nobody__', 'Note');
+      await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+      return !!Store.readOnlyKeys.extraValueMaster;
+    });
+    const callG = await ev(pg, R40_CALL, ['TPL_C', 'removeValueColumn', 'Note']);
+    const memG = await ev(pg, R40_MEM, ['TPL_C', 'INV-1', 'Note']);
+    note('G', { latch, callG, memG });
+    check(latch, 'R40g premise: a colleague damaged the values file and this window has latched it read-only');
+    check(callG.had && memG === 'typed:chase',
+      'R40g1 (LATCH) "Remove all" on Note removes NOTHING from this window when the file cannot be written - '
+      + 'otherwise the screen loses values the file still holds', memG);
+    check(callG.had && callG.asked.length === 0
+          && callG.toasts.some(m => /^error/.test(m) && /Nothing was removed/.test(m)),
+      'R40g2 ...and says so, before asking anything', callG.toasts);
+
+    /* ---------------- H: A SPLIT FILE LATCHED AT BOOT (F17) ---------------- */
+    const errsPg1 = pg.errors.slice();
+    await pg.ctx.close(); pg = null;
+    fs.writeFileSync(path.join(RB.root, VF), goodMain);
+    fs.mkdirSync(path.join(RB.root, 'reco/extraValues'), { recursive: true });
+    fs.writeFileSync(path.join(RB.root, SPLIT), '{ not json');
+    pg2 = await openReco(browser, brRB);
+    const bootH = await pg2.page.evaluate(() => ({
+      ro: !!(Store.readOnlyFiles || {})['reco/extraValues/TPL_C.json'],
+      route: (Store.extraValueFiles || {}).TPL_C || null,
+      fee2: ((((AppState.extraValueMaster || {}).TPL_C || {})['INV-2'] || {}).Fee || {}).v || null }));
+    const callH = await ev(pg2, R40_CALL, ['TPL_C', 'revertOverrideColumn', 'Fee']);
+    const memH = await ev(pg2, R40_MEM, ['TPL_C', 'INV-2', 'Fee']);
+    note('H', { bootH, callH, memH });
+    check(bootH.ro && bootH.route === SPLIT && bootH.fee2 === '2299',
+      'R40h premise: TPL_C routes to a split file that could not be read at boot, and its records came from '
+      + 'the main file', bootH);
+    check(callH.had && memH === 'override:2299',
+      'R40h1 (F17) "Revert all" on Fee removes nothing from this window when the template\'s file is latched', memH);
+    check(callH.had && callH.asked.length === 0
+          && callH.toasts.some(m => /^error/.test(m) && /Nothing was reverted/.test(m) && /extraValues\/TPL_C\.json/.test(m)),
+      'R40h2 ...and names the file that could not be read', callH.toasts);
+
+    const errs = errsPg1.concat(pg2 ? pg2.errors : []).filter(e => !/read_file failed|could not be parsed|damaged|Unexpected token|JSON|Save failed for extraValueMaster/.test(e));
+    check(errs.length === 0, 'R40s no page or console error beyond the damage this section stages', errs);
+  } finally {
+    try { if (pg) await pg.ctx.close(); } catch (e) {}
+    try { if (pg2) await pg2.ctx.close(); } catch (e) {}
+  }
 }
 
   const allErrors = [...oa.errors, ...ob.errors].filter(e => !/Could not save|injected fault/.test(e));

@@ -7175,3 +7175,111 @@ five lines let code be deleted.
 - **Clicking a hidden button waits 30 s and throws.** That stopped the probe after the first
   mutation that hid the note, so the arms after it reported nothing at all. The click is now guarded,
   and a failed click counts as that arm failing.
+
+## 40. T-26-3 — every override, and every typed value, on one column cleared in one go
+
+### 40.1 What was missing, measured
+
+RC-7 keeps an override applying after its column's **Allow manual override** box is unticked, on
+purpose. The record is still a decision somebody made about that invoice, and quietly recomputing
+a number a preparer signed off is worse. The template owner who has just unticked the box usually
+wants the records gone as well, and the only way to do that was one Revert per key, which the
+untick toast itself told them to do ("Revert them one by one"). The same was true of a carry
+column whose box was turned off.
+
+Scratchpad `jy/probes/p1_bulk.mjs` (46 arms, the same checks as `run_store_e2e` **`[109] R40`**):
+on `a096e66`, **6 as expected and 40 not**. The six were the five fixture premises and the
+no-page-error check. Every claim about the action failed because there was no action to click.
+
+### 40.2 Why not the primitive the ticket names
+
+The ticket says to write "through `Reco._dropExtraValueCols` (which already exists and already goes
+through S13)". That function is the right tool for the job it was written for: a column that stops
+existing takes every record under its name with it. It is the wrong tool here, for three reasons,
+each of which is an arm:
+
+- **It is kind-blind.** One column can hold both kinds. A custom column converted to an overridable
+  formula keeps its typed values, and the editor leaves them where they are. The section's first
+  premise builds exactly that. "Revert all overrides" would delete the typed values too, and a
+  typed value exists nowhere else: not on the row and not in `reco_data/` (R40a9).
+- **It does not ask RC-5.** The record on a key posted to the general ledger is the number the
+  entry was posted with. Deleting it would have made a fifth deletion route without the posted
+  check, after RC-5 had closed the other four (R40a5, R40d2).
+- **It decides at the write.** Its intent deletes the column on every key the SHARE holds when
+  `_mergeJob` replays it. So a record a colleague changed or added after this window's confirm was
+  counted goes too, deleted by a confirm that never listed it (R40c2, R40c3).
+
+`Reco._dropExtraValueRecs(tplId, list)` is the primitive this needed. It deletes exactly the listed
+records, each named by key, column and the `at` stamp it carried when the confirm counted it. The
+list is fixed at the click, and the stamp is compared inside the intent, against the share's copy.
+The stamp is the whole comparison because every write of a record stamps a new `at`: a record still
+carrying the stamp the confirm saw IS the record the confirm saw.
+
+### 40.3 What was built, and why each part is the way it is
+
+| part | what | why this way |
+| --- | --- | --- |
+| one action | `Reco._clearColumnKind(col, kind)`, reached as `revertOverrideColumn` and `removeValueColumn` | the shape is the same in both panels (every key, one column, one kind), and only the sentences differ. Two copies would drift |
+| the by-column rows | `Reco._byColumn`: column, records stored, how many are on a posted key, and a button | the button's number is what will GO, never more than the action does (R40a0, R40d0). In template order, then any column the template no longer has (R40d0a) |
+| the badges | **box off** on the Overrides row; **column gone** on the Values row | box off is why the owner is here. Column gone is the only place in the app such values can be seen or cleared (R40d0b, R40d6) |
+| the confirm | the count, the column, that it is for everyone and cannot be undone, how many are on screen, and the posted keys kept | "on screen" matters because the action reaches keys that are not loaded: the rest "would have applied again if their keys came back" (R40a6–R40a8, R40d5) |
+| the latch refusal | refused before anything changes, naming the file | `Store.mergeWrite` refuses a latched file only after the caller has changed memory, so without it the screen says "gone" while the file keeps the records and every other window still applies them (R40g1, R40h1) |
+| the repaint | after the write resolves, and only while the reco page is showing | the write decides what the column holds: a colleague's record the stamp kept is back in memory only once the merge has run (R40c5). `Reco.refreshGrid` navigates to the reco page when it is not showing, so an unguarded repaint pulls back somebody who has left (R40e3) |
+| the kept note | read off memory once, after the write | memory is then the merged copy the write sent, so a listed record still in it is one a colleague changed in the gap (R40c4) |
+
+**The two untick sentences** now name the new controls. Unticking the override box says "Revert
+all" for this column clears them in one go, and unticking the carry box says the Values panel's
+"Remove all" does (R40x1, R40x2).
+
+### 40.4 The grid
+
+Scratchpad `jy/mut/run7.py`: 28 mutations, each run against the probe's 46 arms. The arms were
+written from the ticket's Test and the design's claims before any mutation was. **All 28
+measured.** The full table is in the ticket's CLOSED block. In short:
+
+- **M4 and M5 tell the primitive's two halves apart.** A list fixed at the click with no stamp
+  loses only the record a colleague CHANGED (R40c2). Deciding at the write also loses the one a
+  colleague ADDED (R40c3).
+- **M1 routes the clear through `_dropExtraValueCols`** and turns fifteen checks red.
+- **M17 first came back NONE**, but that was the harness, not the arms. Its anchor matched twice,
+  because the same clause is in `removeValuesNotLoaded`, so the mutation was never applied. With a
+  unique anchor it went red at R40a12.
+
+Over rounds 32–40 the tally stays at five fixture and five line, because this round's one NONE was
+neither.
+
+**This time the grid shaped the code before it ran.** Planning one mutation per line turned up two
+lines no arm could measure, and both were removed rather than covered:
+
+- **The kept-by-colleague list was first counted inside the intent.** `_mergeJob` replays an intent
+  on every compare-and-swap retry, so the count needed a reset at the top of each replay. No fixture
+  could make that reset's absence visible. Reading the result once, after the write, needs no
+  reset.
+- **A carry-scope badge on each Values row was dropped.** One of its two branches had no fixture
+  that could reach it, and every record row in the list below already says its scope.
+
+### 40.5 Four probe mistakes this round, and two of them were absences
+
+- **Eleven absence arms passed before the fix.** "Nothing was deleted" and "nothing was written"
+  are true when nothing ran, and before the fix nothing could run. Each absence now has a clause
+  that names what should be PRESENT: that the action ran, that it asked, that its toast was raised.
+  This is §38.4's rule, and it is the third round in a row that needed it.
+- **The no-page-error arm lost the first page's errors.** The latch phase closes the first page's
+  context to boot a second one, and the arm read only the second. That is an absence that passed
+  because the recorder was gone. The first page's errors are now copied before the close.
+- **CSS `text-transform` changes `innerText`.** The badge reads "box off" in the source and
+  "BOX OFF" on screen, so the first R40a0 failed on a correct build. It now matches without regard
+  to case.
+- **An escape level was lost.** A Python heredoc wrote `\s` into a page-side template literal, so
+  the regex became `/s+/` and every "s" in the panel text was stripped. It needs `\\s` at that
+  level.
+
+### 40.6 What is left
+
+- **The posted check is made at the click.** A key posted in another window in the seconds between
+  this confirm and this window's write still loses its record. The four routes before it have the
+  same gap, and closing it means reading the ledger inside the values file's merge.
+- **T-26-2 is still open.** This action's own header count is right, because its repaint
+  re-counts. A colleague's revert in another window still leaves this window's header stale until
+  it repaints.
+- **T-26-12.** The other four deletion routes do not ask the latch question first.

@@ -13262,13 +13262,14 @@ defaultTemplate() {
          _extraOverride - recomputing a number a preparer signed off would be
          worse), so the box only stops NEW ones. Say how many are still live
          rather than let a template owner believe they have turned the feature
-         off. T-26-3's per-column clear-all is the control that would empty
-         them; it is still a ticket, and this sentence is what stops the
-         untick reading as one. */
+         off - and name T-26-3's per-column Revert all, which is the control
+         that empties them; this used to send the owner to revert them one key
+         at a time. */
       const live = Reco._overrideCount(t, ac.name);
       if (live) U.toast('"' + (ac.name || 'this column') + '" can no longer be overridden by hand, but '
         + live + ' override(s) already stored against row keys KEEP APPLYING - the box only stops new '
-        + 'ones. Revert them one by one under Manual Overrides if they should go.', 'info');
+        + 'ones. If they should go, "Revert all" for this column under Manual Overrides clears them '
+        + 'in one go.', 'info');
     }
     RecoTemplate.renderEditor();
   },
@@ -13338,7 +13339,8 @@ defaultTemplate() {
       if (stored) U.toast(stored + ' value(s) typed into "' + (ac.name || 'this column')
         + '" are already kept against row keys on the shared folder. Nothing is cleared: from now '
         + 'on each one is shown only on rows from the file it was typed into, instead of being '
-        + 'carried into the next file. The Values panel lists them.', 'success');
+        + 'carried into the next file. The Values panel lists them, and its "Remove all" for this '
+        + 'column clears them in one go.', 'success');
     }
     RecoTemplate.renderEditor();
   },
@@ -22001,7 +22003,7 @@ _renderEditableCell(tpl, i, col, val, cls, fmtStyle, args) {
     if (!pk) return no('noPk', 'This row has no row key, so it can hold no override.');
     const rec = Reco._extraRec(tpl, sess, row, name);
     if (!rec || rec.k !== 'override') return no('noOverride', 'There is no manual override on this cell.');
-    /* RC-5, ROUTE 1 OF 4. THE SAME QUESTION _setOverride ASKS, so set and
+    /* RC-5, ROUTE 1 OF 5. THE SAME QUESTION _setOverride ASKS, so set and
        revert are symmetric: the number a journal was posted with can be
        neither changed nor deleted behind the ledger's back. Asked through
        Reco.isRowPosted (not the key-only form) because there IS a row here,
@@ -22025,7 +22027,8 @@ _renderEditableCell(tpl, i, col, val, cls, fmtStyle, args) {
      THE REFUSAL WAS ON THE WRITE PATH ONLY. The number a journal entry was
      posted with could not be CHANGED (_setOverride refuses, naming the
      accounting reference - the user's own decision) and could be DELETED by
-     four routes, each of which put the computed value back and said
+     four routes (five since T-26-3's per-column clear, which asks this same
+     predicate per key), each of which put the computed value back and said
      "reverted" in green: applyEdits {clear:true} (so the grid's own control
      and the Excel view's undo), the Manual Overrides panel's one-click
      Revert, the Values panel's Remove, and "Remove all for keys not in the
@@ -22035,7 +22038,7 @@ _renderEditableCell(tpl, i, col, val, cls, fmtStyle, args) {
      THERE IS NO CHOKEPOINT AND I AM NOT INVENTING ONE: the two panels list
      KEYS that may not be in the loaded data at all, so they cannot ask
      Reco.isRowPosted, which needs a row. So this is ONE predicate asked at
-     N=4 CALL SITES, and the key-only answer (Reco._postedRefForPk) is the
+     N=5 CALL SITES, and the key-only answer (Reco._postedRefForPk) is the
      strongest one available where there is no row.
 
      A REVERSED OR CANCELLED entry blocks nothing - the row was released, and
@@ -22069,6 +22072,36 @@ _renderEditableCell(tpl, i, col, val, cls, fmtStyle, args) {
         delete byTpl[pk][name];
         if (!Object.keys(byTpl[pk]).length) delete byTpl[pk];
       }
+      if (!Object.keys(byTpl).length) delete map[tplId];
+    };
+    apply(AppState.extraValueMaster || {});
+    return Reco._extraValueFlush(tplId, apply);
+  },
+
+  /* ---- T-26-3. Delete EXACTLY THESE RECORDS, in ONE write - each one named
+     by key, column and the `at` stamp it carried when the confirm counted it.
+     The bulk clear needs two things the column-wide drop
+     (_dropExtraValueCols) cannot say:
+       - THE LIST IS FIXED AT THE CLICK, so a record a colleague ADDS on
+         another key between the click and this window's merge write is not
+         deleted by a confirm that never counted it;
+       - THE STAMP IS COMPARED AT THE WRITE, inside the intent _mergeJob
+         replays onto the share's copy, so a record a colleague CHANGED in
+         that window - a newer decision about that invoice - stays.
+     The stamp is the whole comparison on purpose: every write of a record
+     stamps a new `at`, so a record still carrying the stamp the confirm saw
+     IS the record the confirm saw. */
+  _dropExtraValueRecs(tplId, list) {
+    const apply = map => {
+      const byTpl = map && map[tplId];
+      if (!byTpl) return;
+      list.forEach(it => {
+        const cells = byTpl[it.pk];
+        const rec = cells && cells[it.col];
+        if (!rec || String(rec.at || '') !== it.at) return;
+        delete cells[it.col];
+        if (!Object.keys(cells).length) delete byTpl[it.pk];
+      });
       if (!Object.keys(byTpl).length) delete map[tplId];
     };
     apply(AppState.extraValueMaster || {});
@@ -22116,6 +22149,26 @@ _renderEditableCell(tpl, i, col, val, cls, fmtStyle, args) {
     });
     out.sort((a, b) => String(b.rec.at || '').localeCompare(String(a.rec.at || '')));
     return out;
+  },
+
+  /* ---- T-26-3. THE PER-COLUMN ROWS both panels show above their list: how
+     many records of the listed kind each column holds, and how many of those
+     are on a key posted to the general ledger - which the bulk action keeps
+     (RC-5), so the button can say what will actually go. `it` is one of the
+     column's list items, for its badges. Template order, then any column the
+     template no longer has. */
+  _byColumn(tpl, list) {
+    const order = (tpl.additionalColumns || []).map(a => a && a.name);
+    const m = new Map();
+    list.forEach(it => {
+      const e = m.get(it.col) || { col: it.col, n: 0, held: 0, it: it };
+      e.n++;
+      if (Reco._postedDeleteBlock(tpl.id, it.pk)) e.held++;
+      m.set(it.col, e);
+    });
+    const rank = c => { const i = order.indexOf(c); return i === -1 ? order.length : i; };
+    return Array.from(m.values())
+      .sort((a, b) => (rank(a.col) - rank(b.col)) || String(a.col).localeCompare(String(b.col)));
   },
 
   /* The added-column definition behind a name - the TEMPLATE's first, then
@@ -27422,7 +27475,7 @@ renderRecoTable(tpl, sess) {
     if (!tpl) return;
     const had = (((AppState.extraValueMaster || {})[id] || {})[pk] || {})[col];
     if (!had) { U.toast('That override is already gone', 'error'); return; }
-    /* RC-5, ROUTE 2 OF 4. One click, no confirm, a green toast - and the key
+    /* RC-5, ROUTE 2 OF 5. One click, no confirm, a green toast - and the key
        listed here is usually NOT in the loaded data, which is exactly the
        period that has already been posted. */
     const block = Reco._postedDeleteBlock(id, pk, 'That override');
@@ -27433,6 +27486,110 @@ renderRecoTable(tpl, sess) {
     Reco._refreshOverrideBadge(id, col);
     const sess = AppState.recoSessions[id];
     if (sess && (sess.data || []).some(r => r._pk === pk)) Reco.refreshGrid();
+  },
+
+  /* ---- T-26-3. "CLEAR EVERY OVERRIDE ON THIS COLUMN", and its twin for typed
+     values. The template owner who has just turned a column's box off is who
+     this is for: RC-7 says the records written while it was ticked KEEP
+     APPLYING (a number a preparer signed off is not quietly recomputed), and
+     until now the only way to empty them was one Revert per key. One action
+     for both panels, because the shape is the same - every key, one column,
+     one kind - and only the sentences differ.
+
+     IT DELETES WHAT THE CONFIRM COUNTED, AND NOTHING ELSE:
+       - ONE KIND. A column can hold both: a custom column converted to a
+         formula keeps its typed values, and "revert all overrides" deleting
+         them would destroy the one kind of record that exists nowhere else.
+         Reco._dropExtraValueCols, the primitive the ticket names, is
+         kind-blind - which is why it is not used here;
+       - NOT A POSTED KEY. RC-5, ROUTE 5 OF 5: it splits, as "Remove all for
+         keys not in the current data" does, rather than refusing the column;
+       - NOT A COLLEAGUE'S NEWER RECORD (Reco._dropExtraValueRecs).
+
+     AND NOTHING AT ALL WHEN THE FILE CANNOT BE WRITTEN. Store.mergeWrite
+     refuses a latched file, but only after this window's memory has lost the
+     records - so the screen would say they are gone while the file keeps them
+     and every other window still applies them, under a green toast.
+     moveValuesToOwnFile asks the same question first, for the same reason.
+
+     THE REPAINT WAITS FOR THE WRITE, because the write is what decides what
+     the column holds: a colleague's record kept above is back in memory only
+     once the merge has run. And it repaints only while this window is still
+     on a reco screen - on a slow folder the person may be somewhere else by
+     then, and Reco.refreshGrid NAVIGATES to the reco page when it is not
+     showing. */
+  revertOverrideColumn(col) { return Reco._clearColumnKind(col, 'override'); },
+  removeValueColumn(col) { return Reco._clearColumnKind(col, 'typed'); },
+
+  _clearColumnKind(col, kind) {
+    const id = AppState.activeRecoId;
+    const tpl = AppState.recoTemplates.find(x => x.id === id);
+    if (!tpl) return;
+    const ov = kind === 'override';
+    const did = ov ? 'reverted' : 'removed';
+    const what = ov ? 'override(s)' : 'value(s)';
+    const file = Reco._extraValueFile(id);
+    if (Store.readOnlyKeys.extraValueMaster || (Store.readOnlyFiles || {})[file]) {
+      U.toast('Nothing was ' + did + ': ' + file + ' could not be read from the shared folder, so '
+        + 'nothing is being saved to it in this session. Repair or remove that file and reopen the '
+        + 'app.', 'error');
+      return;
+    }
+    const byTpl = (AppState.extraValueMaster || {})[id] || {};
+    const all = [];
+    Object.keys(byTpl).forEach(pk => {
+      const rec = (byTpl[pk] || {})[col];
+      if (rec && rec.k === kind) all.push({ pk: pk, col: col, at: String(rec.at || '') });
+    });
+    if (!all.length) {
+      U.toast('No ' + what + ' are stored on "' + col + '" any more', 'error');
+      return;
+    }
+    const held = all.filter(it => !!Reco._postedDeleteBlock(id, it.pk));
+    const doomed = all.filter(it => held.indexOf(it) === -1);
+    if (!doomed.length) {
+      U.toast('Nothing was ' + did + ': all ' + held.length + ' ' + what + ' on "' + col + '" are on '
+        + 'keys posted to the general ledger. Reverse those entries first.', 'error');
+      return;
+    }
+    const sess = AppState.recoSessions[id];
+    const loaded = new Set(((sess && sess.data) || []).map(r => r && r._pk).filter(Boolean));
+    const onScreen = doomed.filter(it => loaded.has(it.pk)).length;
+    const away = doomed.length - onScreen;
+    const names = xs => xs.slice(0, 5).map(it => Reco._pkLabel(tpl, it.pk)).join(', ')
+      + (xs.length > 5 ? ', …' : '');
+    if (!confirm((ov ? 'Revert all ' : 'Remove all ') + doomed.length + ' ' + what + ' on "' + col
+      + '"?\n\n'
+      + (ov ? 'Each one is a number somebody typed over what the formula or lookup works out, for one '
+            + 'row key. Reverting deletes the record for everyone using this folder, and the computed '
+            + 'value comes back. It cannot be undone.'
+            : 'These values are kept against the row key on the shared folder and exist nowhere else - '
+            + 'not on the row and not in reco_data/. Removing them deletes them for everyone using this '
+            + 'folder, and they cannot be got back.')
+      + '\n\n' + onScreen + ' of them ' + (onScreen === 1 ? 'is' : 'are') + ' on rows in the data on '
+      + 'screen right now' + (away ? '; the other ' + away + ' would have applied again if their keys '
+      + 'came back in a later file.' : '.')
+      + (held.length ? '\n\nKEPT: ' + held.length + ' on key(s) posted to the general ledger ('
+          + names(held) + '). That is what the entry was posted with; reverse the entry first if it '
+          + 'is wrong.' : ''))) return;
+    const p = Reco._dropExtraValueRecs(id, doomed);
+    U.toast((ov ? 'Reverted ' : 'Removed ') + doomed.length + ' ' + what + ' on "' + col + '"'
+      + (held.length ? '; kept ' + held.length + ' posted to the ledger' : ''), 'success');
+    if (ov) Reco.openOverridesModal(); else Reco.openValuesModal();
+    const after = () => {
+      if (AppState.currentPage === 'reco') Reco.refreshGrid();
+      /* Memory is now the merged copy the write sent, so a listed record
+         still in it is one a colleague changed in the gap, which the stamp
+         kept. Read off the result, once, rather than counted inside the
+         intent - _mergeJob may replay that intent several times. */
+      const now = (AppState.extraValueMaster || {})[id] || {};
+      const kept = doomed.filter(it => !!(now[it.pk] || {})[it.col]);
+      if (kept.length) U.toast(kept.length + ' ' + what + ' on "' + col + '" changed by somebody else '
+        + 'while this was being saved, so ' + (kept.length === 1 ? 'it was' : 'they were') + ' kept: '
+        + names(kept) + '. Open ' + (ov ? 'Manual Overrides' : 'Column Values') + ' again to see '
+        + (kept.length === 1 ? 'it' : 'them') + '.', 'info');
+    };
+    Promise.resolve(p).then(after, after);
   },
 
   /* ---- #26. THE OVERRIDES PANEL. The user asked for every override to be
@@ -27457,6 +27614,26 @@ renderRecoTable(tpl, sess) {
       h += '<div class="empty">No manual overrides. Turn on <b>Allow manual override per row</b> on a '
         + 'formula or master-lookup column in the template, then type into that cell in the grid.</div>';
     } else {
+      /* ---- T-26-3. BY COLUMN, ABOVE THE LIST: one column's overrides for
+         every key, loaded or not - the axis a template owner who has just
+         turned a box off is thinking on. The number on the button is what
+         will GO, never more than the action does. */
+      h += '<table style="margin:6px 0 10px;"><thead><tr><th>Column</th><th>Overrides stored</th><th>'
+        + '</th></tr></thead><tbody>';
+      Reco._byColumn(tpl, list).forEach(c => {
+        const go = c.n - c.held;
+        h += '<tr data-bycol="' + U.escAttr(c.col) + '"><td>' + U.esc(c.col)
+          + (c.it.stillOverridable ? '' : ' <span class="badge dupPk" title="The template no longer '
+              + 'allows overrides on this column, and the ones already stored still apply.">box off</span>')
+          + '</td><td>' + U.fmtInt(c.n)
+          + (c.held ? ' <span class="text-muted">- ' + U.fmtInt(c.held) + ' on a key posted to the '
+              + 'ledger, kept</span>' : '') + '</td><td>'
+          + (go ? '<button class="small danger" onclick="Reco.revertOverrideColumn(\'' + U.jsq(c.col)
+                + '\')">↺ Revert all ' + U.fmtInt(go) + '</button>'
+                : '<span class="text-muted">reverse the entries first</span>')
+          + '</td></tr>';
+      });
+      h += '</tbody></table>';
       h += '<div style="overflow:auto; max-height:60vh;"><table><thead><tr>'
         + '<th>Row key</th><th>Column</th><th>What it replaces</th><th>Was</th><th>Now</th>'
         + '<th>Says now</th><th>By</th><th>When</th><th></th></tr></thead><tbody>';
@@ -27566,6 +27743,26 @@ renderRecoTable(tpl, sess) {
         + '<b>custom</b> or <b>dropdown</b> added column in the grid on a template that has primary '
         + 'keys.</div>';
     } else {
+      /* ---- T-26-3. The same per-column rows as the Overrides panel, for
+         typed values - a carry column whose box was turned off, or a column
+         that is gone, is emptied from here in one go. */
+      h += '<table style="margin:6px 0 10px;"><thead><tr><th>Column</th><th>Values stored</th><th>'
+        + '</th></tr></thead><tbody>';
+      Reco._byColumn(tpl, list).forEach(c => {
+        const go = c.n - c.held;
+        h += '<tr data-bycol="' + U.escAttr(c.col) + '"><td>' + U.esc(c.col)
+          + (c.it.colGone ? ' <span class="badge dupPk" title="There is no added column by this name on '
+              + 'the template any more, so nothing in the app can show these values.">column gone</span>'
+              : '')
+          + '</td><td>' + U.fmtInt(c.n)
+          + (c.held ? ' <span class="text-muted">- ' + U.fmtInt(c.held) + ' on a key posted to the '
+              + 'ledger, kept</span>' : '') + '</td><td>'
+          + (go ? '<button class="small danger" onclick="Reco.removeValueColumn(\'' + U.jsq(c.col)
+                + '\')">Remove all ' + U.fmtInt(go) + '</button>'
+                : '<span class="text-muted">reverse the entries first</span>')
+          + '</td></tr>';
+      });
+      h += '</tbody></table>';
       h += '<div style="overflow:auto; max-height:60vh;"><table><thead><tr>'
         + '<th>Row key</th><th>Column</th><th>Value</th><th>Scope</th><th>Typed against</th>'
         + '<th>By</th><th>When</th><th></th></tr></thead><tbody>';
@@ -27722,7 +27919,7 @@ renderRecoTable(tpl, sess) {
     if (!tpl) return;
     const had = (((AppState.extraValueMaster || {})[id] || {})[pk] || {})[col];
     if (!had) { U.toast('That value is already gone', 'error'); return; }
-    /* RC-5, ROUTE 3 OF 4. The same deletion as the Overrides panel's Revert,
+    /* RC-5, ROUTE 3 OF 5. The same deletion as the Overrides panel's Revert,
        reached from the other panel, so it carries the same refusal. */
     const block = Reco._postedDeleteBlock(id, pk, 'That value');
     if (block) { U.toast(block, 'error'); return; }
@@ -27910,7 +28107,7 @@ renderRecoTable(tpl, sess) {
     if (!tpl) return;
     const loaded = new Set(((sess && sess.data) || []).map(r => r && r._pk).filter(Boolean));
     const byTpl = (AppState.extraValueMaster || {})[id] || {};
-    /* RC-5, ROUTE 4 OF 4, AND THE WORST OF THEM: the keys that are NOT in the
+    /* RC-5, ROUTE 4 OF 5, AND THE WORST OF THEM: the keys that are NOT in the
        data loaded right now are precisely the earlier periods that have
        already been posted, so this one button silently changed the number
        behind every posted row of every closed period at once.

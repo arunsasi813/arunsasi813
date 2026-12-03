@@ -1876,7 +1876,7 @@ shared repaint path and belongs with #25's render work, not inside #26.
 **Test** Type an override in the Excel view and assert the grid's `<th>` count moved without a
 navigate.
 
-## T-26-3  Turning the override box OFF leaves its records applying, with no way to clear them in bulk
+## T-26-3  ~~Turning the override box OFF leaves its records applying, with no way to clear them in bulk~~  **FIXED** — per column, in both panels, and deliberately NOT through the primitive this ticket names
 
 **Where** `apps/Reco.html` `Reco._extraOverride` (which does not consult `ac.allowOverride`),
 `Reco._overrideColumn` (which does), and the Overrides panel's per-row Revert.
@@ -1902,6 +1902,121 @@ carry column whose box was turned off. `Reco._dropExtraValueCols` is still the p
 
 **Test** Two overrides on one column, box turned off, clear-all run: both records gone, a record
 on ANOTHER column of the same key untouched, and the file written once.
+
+---
+
+**CLOSED — measured first, by this ticket's own Test and one arm per design claim.**
+
+Scratchpad `jy/probes/p1_bulk.mjs`, whose arms are the 46 checks of `run_store_e2e` **`[109] R40`**:
+on `a096e66` **6 as expected, 40 not**, and the six were the five fixture premises and the
+no-page-error check. There was nothing to click. Both panels had per-record Revert or Remove and
+"Remove all for keys not in the current data", nothing per column, and unticking the override box
+told the template owner to "Revert them one by one".
+
+**THE PRIMITIVE THIS TICKET NAMES WAS NOT USED, ON PURPOSE.** `Reco._dropExtraValueCols(tplId,
+[col])` deletes every record on the column, whatever it is, on whatever keys the share holds when
+the merge write runs. There are three things it cannot say, and routing the clear through it turns
+fifteen checks red (M1 below):
+
+- **Which kind.** A column can hold both kinds at once. A custom column converted to an overridable
+  formula keeps the typed values it had (the section's first premise). "Revert all overrides"
+  through the column drop deletes those too, and a typed value is the one record that exists
+  nowhere else (R40a9; R40e2 is the same thing from the Values side).
+- **RC-5.** It never asks `_postedDeleteBlock`, so the override on a key posted to the general
+  ledger, which is the number the entry was posted with, would go (R40a5, R40d2). It would have
+  been a fifth unguarded deletion route.
+- **When the decision is made.** It decides at the write, against the share's copy, so a record a
+  colleague changed or added after the confirm counted would be deleted by a confirm that never saw
+  it (R40c2, R40c3).
+
+**What was built.**
+
+- **One action behind both panels.** `Reco._clearColumnKind(col, kind)`, reached as
+  `Reco.revertOverrideColumn` (Manual Overrides) and `Reco.removeValueColumn` (Column Values). It
+  covers every key on the column, loaded or not, and one kind only.
+- **A by-column table above each panel's list** (`Reco._byColumn`). Each row shows the column, in
+  the template's order, and how many records it holds. It also shows how many of those are on a
+  posted key, which are kept. The button's number is what will GO: "↺ Revert all 3", never 4 when
+  one is posted. A column whose override box is off is marked **box off**. In the Values panel, a
+  column the template no longer has is marked **column gone**, and its Remove all is the only
+  control in the app that can clear it.
+- **A new primitive, `Reco._dropExtraValueRecs(tplId, list)`.** It deletes exactly the listed
+  records in one write, each named by key, column and the `at` stamp it carried at the click. The
+  list is fixed at the click. The stamp is compared inside the intent `_mergeJob` replays onto the
+  share's copy. So a colleague's newer record stays, and the window then says which one (R40c4).
+- **The confirm** names:
+  - the count and the column;
+  - that the deletion is for everyone and cannot be undone;
+  - how many of the records are on rows on screen, and that the rest would have applied again if
+    their keys came back;
+  - which posted keys it is keeping, and why.
+- **Three refusals, each before anything changes:**
+  - **The values file, or this template's split file, is latched read-only.** `Store.mergeWrite`
+    refuses those, but only after memory has already lost the records. So the screen would have
+    said "gone" while the file kept them (R40g1, R40h1).
+  - **Everything left on the column is posted** (R40f1).
+  - **Nothing of that kind is left**, for example after clicking a stale panel's button (R40f2).
+- **The repaint waits for the write and is guarded.** The grid repaints after the merge answers,
+  because the merge decides what the column holds: the header counts the 2 the FILE holds, not the
+  0 the click alone left (R40c5). It repaints only while the reco page is showing, because
+  `Reco.refreshGrid` navigates there otherwise (R40e3).
+- **Two sentences changed.** Unticking the override box now names the column's "Revert all"
+  instead of "Revert them one by one". Unticking the carry box now names the Values panel's
+  "Remove all".
+
+**The test.** `run_store_e2e` **`[109] R40`** has 46 checks. The ticket's Test comes first: both
+overrides gone from the FILE, the records on other columns of the same key untouched, and one
+write (R40a1–R40a4). Then there is one arm per design claim. The details are in handover §40.
+
+**Mutation grid** (scratchpad `jy/mut/run7.py`: 28 mutations, each run against the probe's 46
+arms). **All 28 measured.** M17 was first reported as measuring nothing, because its anchor matched
+twice and so was never applied. With a unique anchor it went red at R40a12.
+
+| mutation | went red |
+| --- | --- |
+| M1 the clear goes through the kind-blind column drop this ticket names | R40a5, a9, a13, c2–c5, d0a, d2, d3, e1–e3, f1, h1 (and the h premise) |
+| M2 the list is not filtered by kind | R40a6, a8, a9, a12, d0a, e1, e3, f2, g1 |
+| M3 a posted key is not kept | R40a5–a8, a12, a13, d2, d3, d5, f1 |
+| M4 the stamp is not compared at the write | R40c2, c4, c5, e2, h1 (and the h premise) |
+| M5 what goes is decided at the write (column, kind, ledger) | R40c2–c5, e2, h1 (and the h premise) |
+| M6 no refusal for a values file latched mid-session | R40g1, g2 |
+| M7 no refusal for a split file latched at boot | R40h1, h2 |
+| M8 the repaint after the write is not guarded | R40e3 |
+| M9 no repaint after the write | R40a11, c5 |
+| M10 the repaint happens at the click, not after the write | R40c5 |
+| M11 no note when a colleague's change was kept | R40c4 |
+| M12 the confirm is not asked | R40a6–a8, b1, c2–c5, d5, e2, h1 |
+| M13 the Overrides button counts the posted ones too | R40a0, a13 |
+| M14 the Values button counts the posted ones too | R40d0 |
+| M15 no box-off badge on the column row | R40a0 |
+| M16 the confirm says nothing of what is on screen | R40a8 |
+| M17 the toast does not mention the posted ones kept | R40a12 |
+| M18 no refusal when everything left is posted | R40f1 |
+| M19 the override untick keeps its old sentence | R40x1 |
+| M20 the carry untick keeps its old sentence | R40x2 |
+| M21 the Overrides panel has no column rows | R40a0–a13, b1, c1–c5, f1 |
+| M22 the panel is not redrawn after the click | R40a13 |
+| M23 the column rows do not count posted keys | R40a0, a13, d0 |
+| M24 the column rows are not in template order | R40d0a |
+| M25 no column-gone badge on the Values row | R40d0b |
+| M26 no answer for a column with nothing of that kind left | R40f2 |
+| M27 memory is only changed by the merge, not at the click | R40a13 |
+| M28 every listed record is reported as kept by a colleague | R40a12 |
+
+M4 and M5 are the two halves of `_dropExtraValueRecs`, and the grid tells them apart. A list fixed
+at the click with no stamp loses only the record a colleague CHANGED (R40c2). Deciding at the write
+also loses the one a colleague ADDED (R40c3).
+
+**What is left.**
+
+- **The posted check is made at the click.** A key posted in another window in the seconds between
+  this confirm and this window's write still loses its record. The four routes before it have the
+  same gap, and closing it means reading the ledger inside the values file's merge.
+- **T-26-2 is still open.** The header count is right after this action because its own repaint
+  re-counts. A colleague's revert elsewhere still leaves this window's header stale until it
+  repaints.
+- **T-26-12**, found while checking this round's latch refusal. The three other ways to delete from
+  the panels do not ask the latch question first. Neither does the grid's ↺.
 
 ## T-30-1  (CLOSED — fixed by RC-14) A spreadsheet-mode fill drag over an added column bypasses the store
 
