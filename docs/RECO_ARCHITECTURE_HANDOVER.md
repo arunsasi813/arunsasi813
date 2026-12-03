@@ -209,6 +209,7 @@ means re-reading the stored template from the share at save time, which makes
 | `Reco._promoteCarryForward(tpl, prevExtras)` | moves legacy `sess.manualTags` values of a newly-carried column into the store, in ONE S13 write | without it the operator ticks the box and gets nothing until the period after next. It leaves an existing record byte-identical, which is what makes a second save promote nothing |
 | `Reco._typedValueList(tpl, sess)` / `_typedCount(tpl)` | the Values panel's rows (scope, carried-ness, dead columns) and the Manage card's count | these records exist nowhere else — no row, no `Cn` row, no `sess` — so one screen has to be able to show and remove them |
 | `Reco._dropExtraValueRec` / `_dropExtraValuesNotIn` | delete one record by key, or every record for keys not in the loaded data | `_dropOverrideRec` is now a one-line delegate to the first: #26's cell revert, #26's panel Revert and #30's Remove are the same deletion, and only the sentence differs |
+| `Reco._dropExtraValueRecs(tplId, list)` (added with §40) | delete exactly these records in one write, each named by key, column and the `at` stamp it carried when the confirm counted it | T-26-3's per-column clear. The list is fixed at the click and the stamp is compared inside the replayed intent, so a record a colleague changed or added in the gap survives. `_dropExtraValueCols` is kind-blind and decides at the write, which is why it is not used for this. Allow-listed in [82] G82, because its keys come out of the master and never from a row |
 
 ---
 
@@ -7274,7 +7275,26 @@ lines no arm could measure, and both were removed rather than covered:
   the regex became `/s+/` and every "s" in the panel text was stripped. It needs `\\s` at that
   level.
 
-### 40.6 What is left
+### 40.6 The commit pushed before the net was red
+
+`7660bea` was pushed while the full net was still running, as `2632bee` was in round 39, so that
+the work was not held only in an ephemeral container. This time the net found something. **[82]
+G82a**, the static gate that enumerates every function writing into a shared store keyed by row,
+failed on `Reco._dropExtraValueRecs`: a new writer of `extraValueMaster` that was neither guarded
+nor allow-listed. The section's own runs (46 of 46) could not see it, because G82 lives in [82] and
+reads the source, not the page.
+
+The fix is an ALLOW entry with its reason and its census: one site, `extraValueMaster`. Its keys
+come out of the master, like the four deletes listed beside it. G82i now holds the entry to exactly
+that one write, so a second write added to the function later fails by name. The other sixteen
+suites and pytest had already passed against the same `apps/Reco.html`. The fix changes only the
+store suite's list, so that suite alone is run again to prove it.
+
+**The rule this adds.** A round that adds a function which writes a shared store runs [82]
+alongside its own section before any push. [82] opens no page, because it reads only the source.
+The early push stays, because the container is ephemeral, but [82] goes with it.
+
+### 40.7 What is left
 
 - **The posted check is made at the click.** A key posted in another window in the seconds between
   this confirm and this window's write still loses its record. The four routes before it have the

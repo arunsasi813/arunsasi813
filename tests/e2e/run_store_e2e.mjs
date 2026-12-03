@@ -11555,6 +11555,12 @@ try {
       reason: 'a DELETE whose key the values panel read out of the master.' },
     'Reco._dropExtraValuesNotIn': { sites: 1, writes: 'extraValueMaster',
       reason: 'a DELETE driven by the stored master against the loaded key set.' },
+    'Reco._dropExtraValueRecs': { sites: 1, writes: 'extraValueMaster',
+      reason: 'T-26-3\'s per-column clear: a DELETE of exactly the records the panel listed, whose '
+      + 'keys Reco._clearColumnKind read out of the master by walking its keys - never from a row '
+      + 'on screen, and most of them are keys that are not loaded at all. Each record is deleted '
+      + 'only if it still carries the stamp it had at the click, so the write adds nothing and '
+      + 'can only remove what was already in the store.' },
     'Reco.removeCorrection': { sites: 2, writes: 'correctionMaster',
       reason: 'handover 18.9\'s documented exception: the key comes from the Correction panel, '
       + 'which read it out of correctionMaster. It is still the key it always was, and cleaning '

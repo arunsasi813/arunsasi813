@@ -1966,7 +1966,10 @@ fifteen checks red (M1 below):
 
 **The test.** `run_store_e2e` **`[109] R40`** has 46 checks. The ticket's Test comes first: both
 overrides gone from the FILE, the records on other columns of the same key untouched, and one
-write (R40a1–R40a4). Then there is one arm per design claim. The details are in handover §40.
+write (R40a1–R40a4). Then there is one arm per design claim. `Reco._dropExtraValueRecs` is on
+[82] G82's allow-list, because its keys come out of the master and never from a row. The full
+net caught that it was missing from the commit that first carried it (handover §40.6). The
+details are in handover §40.
 
 **Mutation grid** (scratchpad `jy/mut/run7.py`: 28 mutations, each run against the probe's 46
 arms). **All 28 measured.** M17 was first reported as measuring nothing, because its anchor matched
