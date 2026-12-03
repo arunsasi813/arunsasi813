@@ -7288,7 +7288,8 @@ The fix is an ALLOW entry with its reason and its census: one site, `extraValueM
 come out of the master, like the four deletes listed beside it. G82i now holds the entry to exactly
 that one write, so a second write added to the function later fails by name. The other sixteen
 suites and pytest had already passed against the same `apps/Reco.html`. The fix changes only the
-store suite's list, so that suite alone is run again to prove it.
+store suite's list, so that suite alone was run again: **1,142 passed, 0 failed**, G82a, G82h and
+G82i among them.
 
 **The rule this adds.** A round that adds a function which writes a shared store runs [82]
 alongside its own section before any push. [82] opens no page, because it reads only the source.
@@ -7302,4 +7303,7 @@ The early push stays, because the container is ephemeral, but [82] goes with it.
 - **T-26-2 is still open.** This action's own header count is right, because its repaint
   re-counts. A colleague's revert in another window still leaves this window's header stale until
   it repaints.
-- **T-26-12.** The other four deletion routes do not ask the latch question first.
+- **T-26-12.** The other four deletion routes do not ask the latch question first. Measured on
+  `1cc4bb8` (scratchpad `jy/probes/p2_latch.mjs`): on a values file latched mid-session, each
+  deletes the record from this window only. The three panel routes say so in green, and the
+  grid's ↺ gets a refusal that says "at startup" for a file that was damaged later.

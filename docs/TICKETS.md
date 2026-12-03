@@ -2021,6 +2021,73 @@ also loses the one a colleague ADDED (R40c3).
 - **T-26-12**, found while checking this round's latch refusal. The three other ways to delete from
   the panels do not ask the latch question first. Neither does the grid's ↺.
 
+## T-26-12  On a values file latched mid-session, four ways to delete a stored value delete it from the screen only, and three say so in green
+
+**Where** `apps/Reco.html`:
+
+- `Reco.revertOverride`: the grid's ↺, through `applyEdits` `{clear}`.
+- `Reco.revertOverrideKey`: Manual Overrides' Revert.
+- `Reco.removeValueRec`: Column Values' Remove.
+- `Reco.removeValuesNotLoaded`.
+- `Store.mergeWrite`. Its read-only branch refuses only after the caller has changed memory, and
+  its sentence says "at startup".
+
+**What** Measured on `1cc4bb8` with scratchpad `jy/probes/p2_latch.mjs`: **4 as expected, 7 not**,
+and the four are its premises. A colleague's half-write leaves `reco/extraValueMaster.json`
+unparseable. This window's next save latches the file read-only (`Store._readJsonFile`), and then:
+
+| route | what the person is told | this window | the folder |
+| --- | --- | --- | --- |
+| R1 the grid's ↺ | an error: "could not be read from the shared folder **at startup** … Reopen the app once the folder responds". `applyEdits` reports the clear as applied, with nothing rejected | the override is gone, and the cell shows the formula | the override is still there |
+| R2 Manual Overrides' Revert | **green**: "Override on INV-2 / Net reverted" | gone | still there |
+| R3 Column Values' Remove | **green**: "Removed the value on INV-3 / Note" | gone | still there |
+| R4 Remove all for keys not in the current data | a confirm, then **green**: "Removed 1 value(s) on 1 key(s)" | gone | still there |
+
+A fresh window on the repaired folder has all four records. Three things follow:
+
+- **Nothing asks before the window closes.** The owed count stays at the one write that was
+  buffered before the latch, so neither door asks about the four deletions.
+- **Nothing keeps them.** No deletion is journalled: a revert or remove reaches `_extraValueFlush`
+  without a cell, and the journal is for typing (T-S10-9).
+- **This window disagrees with every other one.** Until it reloads, it shows, exports and posts the
+  computed number, while every other window applies the override.
+
+**The refusal sentence is said once per key.** So only the first deletion after the latch gets it,
+and it is wrong on two counts:
+
+- The file WAS read at startup. It was damaged later.
+- "Once the folder responds" is not the remedy. The folder is answering, and it is the file that has
+  to be repaired. A copy is kept in `reco/_corrupt/`.
+
+**Found by** T-26-3's round. Its per-column clear asks the latch question before memory changes
+(R40g1, R40h1), as `moveValuesToOwnFile` does. Reading why it had to showed that these four routes do
+not.
+
+**Why it is only a ticket** It needs a values file damaged mid-session, and nothing is lost from the
+folder. The harm is a success message that is false, and a window that disagrees with its colleagues
+until it reloads. The sentence half is the decision T-S10-34 is already waiting on: what a window
+says about a key latched mid-session.
+
+**Fix**
+
+- **One predicate, asked by all four routes before memory changes.** It returns the file this
+  template's values route to, when either latch holds it. `_clearColumnKind` and
+  `moveValuesToOwnFile` already ask this inline. Each route refuses with the sentence
+  `_clearColumnKind` uses.
+- **The grid's ↺ refuses through `applyEdits`.** Its clear path returns a rejected edit, so
+  `_afterOverride` says so and the cell keeps the override.
+- **`mergeWrite`'s read-only sentence** stops saying "at startup" when the latch came mid-session.
+
+**Test** `jy/probes/p2_latch.mjs` as written:
+
+- L1–L4: this window keeps each record when the file cannot be written.
+- L5: none of the panel routes says it worked, in green.
+- L6: every route says that nothing was deleted.
+- L7: no "at startup" for a mid-session latch.
+
+Then run the same four routes against a split file latched at boot (F17), which has not been
+measured.
+
 ## T-30-1  (CLOSED — fixed by RC-14) A spreadsheet-mode fill drag over an added column bypasses the store
 
 **FIXED in `a824485` (reviewer finding F18), and the WHAT below was wrong in the one way that
