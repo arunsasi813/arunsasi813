@@ -7307,3 +7307,140 @@ The early push stays, because the container is ephemeral, but [82] goes with it.
   `1cc4bb8` (scratchpad `jy/probes/p2_latch.mjs`): on a values file latched mid-session, each
   deletes the record from this window only. The three panel routes say so in green, and the
   grid's ↺ gets a refusal that says "at startup" for a file that was damaged later.
+
+## 41. T-F1-3 — Replace All acts on the list it showed, or on nothing
+
+### 41.1 What it did, measured
+
+Find & Replace's **Replace All** never read the list on screen. It read the boxes again
+(`_readState`) and walked the rows again. So anything changed between **Find All** and **Replace
+All** changed what was replaced, and the green count was about a search nobody had looked at.
+
+Scratchpad `jz/probes/p1_fr.mjs` (30 arms, the same checks as `run_store_e2e` **`[110] R41`**):
+on `d6a36a6`, **10 as expected and 20 not**. The ten were:
+
+- the three premises;
+- the paths that have to keep working: D1, D2, E1, J1 and K1;
+- the memory control, M0;
+- the no-page-error check.
+
+The ticket's own case, A: "ACME" listed two Vendor cells, the Find box was then edited to "A", and
+Replace All rewrote **three**, "Acme" among them, under a green "Replaced 3 cell(s) across 3
+row(s)". The day file on the share had all three. The other terms did the same:
+
+- the column, Match case or Regex changed after Find All (B, C1, C3);
+- the Find box edited with the Replace box empty (L), where it asked first, then deleted text
+  from three cells;
+- the data loaded again under the open dialog (G), where it rewrote four cells. Two of them were on
+  rows that arrived after Find All.
+
+C3's list said **"No matches"**, and Replace All replaced two. The per-phase table is in the
+ticket's CLOSED block.
+
+**Replace One was wrong the other way round.** The button on each listed row matched with whatever
+`_state` held, and a press of Replace All refills `_state` from the boxes. It also wrote the
+replacement the Replace box held at Find All. So changing the box from G1 to G2 and clicking the
+row's Replace wrote **G1** under a green "Replaced 1 cell" (H). Emptying the box wrote the old
+replacement, with nothing asked (I).
+
+### 41.2 What was built, and why each part is the way it is
+
+| part | what | why this way |
+| --- | --- | --- |
+| the stamp | `FindReplace._state.listed`: the five terms (`FindReplace.TERMS`) plus `rows`, a weak reference to the row array the search walked. Written by `_runSearch` and nowhere else | the boxes cannot say what the list is, because they hold whatever has been typed since. `_state` cannot say it either, because `_readState` refills it from the boxes on every press of Replace All. That is the whole bug |
+| the five terms | Find, column, Match case, Whole word, Regex | they decide WHICH cells match. The Replace box is not one of them: typing the replacement after Find All is the ordinary way to use the dialog (R41d1, d2). M19 adds it and D1 and D2 go red |
+| the rows, by identity | `was.rows.deref() !== sess.data` | every load assigns `sess.data` a new array (a reload, Add Data's concat, a restore, a clear), and a pane's view reads `data` through to the owned session. So the array is the same object for exactly as long as the rows are the same rows (R41g1) |
+| the refusal | an error that names the list's search and the boxes' search, or says the data was loaded again, and says to press Find All | the ticket's first option, and how this app refuses. The sentence names the term that differs, so the person can see why (R41a3, a4, b2, c1–c3, g2) |
+| its place | before the "replace with empty string?" question | nobody is asked about a replace that is not going to happen (R41l1) |
+| no list, no refusal | `open()` and a Find All that lists nothing clear the stamp | with no list on screen there is nothing to contradict. Replace All straight from the boxes works as it always did (R41e1, j1, k1). run_e2e and R17b/R18b use it that way |
+| Replace One | matches with the listed terms, writes what the Replace box says now, and asks before an empty box deletes text | the row is from the list, so the match is too (R41h3, h4). The replacement is not a search term, so it is the box's (R41h1, h2). An empty box asks the way Replace All asks (R41i1, i2) |
+| Replace One and the rows | not held to the row array | it finds its one row by `_id`, which is exactly what survives a reorder (run_panes_e2e B2b) |
+| the weak reference | `new WeakRef(sess.data)`, compared with `deref()` | `FindReplace._state` outlives the dialog. A strong reference would keep a replaced file's rows alive for the rest of the session, a second copy of a 200,000-row session because somebody once pressed Find All (R41m1). A collected array derefs to `undefined`, which is not the array on screen either |
+
+**Why not the ticket's second option**, replacing only the listed rows' `_id`s:
+
+- **A changed term.** There is no honest reading of which search the person meant.
+- **A reload.** `loadVersionedFile` re-mints every `_id`, so the list names rows that are not
+  there.
+
+**C2 is refused, although `d6a36a6` happened to rewrite the right two cells.** Ticking Whole word
+does not change which of the fixture's five cells match "ACME", so the old build's re-search
+landed on the listed pair. The refusal is about the terms, not the outcome. Whole word could have
+changed which cells match, and the dialog cannot know which search the person meant.
+
+### 41.3 The memory arm needed a control
+
+M1, "the stamp does not keep a replaced file's rows alive", **failed on the fix** the first time it
+ran. The old array survived a reload and two collections.
+
+A heap snapshot answered why: `jz/diag/p1m.mjs` walks the shortest strong retainer path.
+The array was alive **with no list made at all**, and the path ran `Reco` → `_dupPkMemo` → `data`.
+`ingestData` seeds the duplicate-key memo, and `loadVersionedFile` does not, so the memo held the
+replaced rows. That is filed as **T-26-13**.
+
+So the arm now has a control (R41m0). "The screen moves on" means another reconciliation's data is
+ingested, which reseeds the memo. `jz/diag/p1m2.mjs` measured that M1 tells the two references apart:
+
+| the stamp's row reference | the old array after the screen moved on |
+| --- | --- |
+| none (control) | collected |
+| weak (the build) | collected |
+| strong (`{ deref: () => rows }`) | **alive**, through `FindReplace._state.listed.rows` |
+
+The probe collects with `--js-flags=--expose-gc`, and the suite section with the DevTools
+protocol's `HeapProfiler.collectGarbage`, so the suite's shared browser needs no flag.
+The suite section was run on its own against M18 as well: R41m1 red and the other 29 green. So the
+protocol's collection tells the weak reference from the strong one, just as the flag's `gc()`
+does in the probe.
+
+### 41.4 The grid
+
+Scratchpad `jz/mut/run8.py`: 28 mutations, each run against the probe's 30 arms. The arms were
+written from the ticket and the design's claims before any mutation was. **All 28 measured**, and
+one of them only after a probe fix. The full table is in the ticket's CLOSED block. In short:
+
+- **M1–M5 drop one term from `TERMS`.** That takes it out of the comparison and off the stamp. So
+  M1 (Find) turns 16 red: with no Find on the stamp, Replace One has nothing to match with.
+- **M24–M28 take the same term out of the comparison only.** Each goes red exactly where that term
+  is changed: Find at A1–A4, H3 and L1 (whose phases edit the Find box too) and F1 (which follows
+  from A's replace), column at B1–B2, Match case at C1, Whole word at C2 and Regex at C3.
+- **M22 first came back NONE**, and the arm was the narrow one. M22 swaps the reload's own sentence
+  for a generic "Nothing was replaced. Press Find All". G2's label says the refusal "says the data
+  changed under the list", but its check only looked for "Nothing was replaced" and "Find All". It
+  now looks for "loaded again" as well, as the suite's R41g2 already did, and M22 turns G2 red.
+  Over rounds 32–41 the tally is six fixture and five line.
+
+**Not in the grid, with the reason.** `matches = []` in `_runSearch`'s nothing-to-find branch is
+belt-and-braces:
+
+- **No click can reach a stale match there.** The branch empties the results table,
+  `_renderResults` only runs after `matches` is set, and both writers end in a new search.
+- **It keeps an invariant.** `listed` is set whenever `matches` is, and `_replaceOne` reads
+  `listed` on the strength of that.
+
+**One line was replaced before the grid ran.** `_replaceOne` first read `s.listed || s`. Planning
+its mutation showed the fallback was unreachable, because `_runSearch` writes `matches` and
+`listed` together.
+
+### 41.5 Three probe mistakes this round
+
+- **C3 inherited Whole word from C2.** The dialog keeps its checkboxes between openings, so C3's
+  Find All ran with Whole word ticked, and its sentence check failed on a correct build. Every
+  phase now sets each box it relies on.
+- **G2's label promised more than its check measured.** See 41.4. This is §38.4's rule from the
+  other side: there, an absence needed a clause naming what should be present. Here, a presence
+  needed a clause naming the sentence it claims.
+- **The memory arm had no control** (41.3). An arm that says "this does not keep X alive" needs a
+  run that shows X dies without it.
+
+### 41.6 What is left
+
+- **T-26-13**: the duplicate-key memo holds a replaced file's rows until the next ingest.
+- **Replace One is not held to the row array, on purpose** (41.2). After a reload, a listed row's
+  `_id` no longer exists. What Replace One does then was not measured this round.
+- **The row check is by identity, so it sees a load and not a change inside the same array.** A
+  row added, or a cell changed in place, after Find All is not caught. The dialog's backdrop
+  covers the page and takes the mouse (`.modal-bg`, the reason F6 is refused under a dialog), so
+  nobody can click into a cell or add a row without closing it, and reopening clears the list
+  (R41k1). Whether the keyboard, or a change arriving from elsewhere, can change a row in place
+  while the dialog is open was not measured.

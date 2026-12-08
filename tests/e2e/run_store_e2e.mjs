@@ -10760,6 +10760,7 @@ const PORT_R37  = 21558;   // R37 importBackup: what a restore moves
 const PORT_R38  = 21562;   // R38 T-S10-24: the replay names lines under a moved rule (uses +1 too)
 const PORT_R39  = 21566;   // R39 T-S10-6: what the folder refused is counted, shown and tried again
 const PORT_R40  = 21570;   // R40 T-26-3: every override and typed value on one column, cleared in one go
+const PORT_R41  = 21574;   // R41 T-F1-3: Replace All acts on the list it showed, or on nothing
 
 const R19_SETTLE = `await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
     if (typeof Versioning.flushQueue === 'function') await Versioning.flushQueue();`;
@@ -20783,6 +20784,422 @@ section(109, 'R40 T-26-3 — every override, and every typed value, on one colum
   } finally {
     try { if (pg) await pg.ctx.close(); } catch (e) {}
     try { if (pg2) await pg2.ctx.close(); } catch (e) {}
+  }
+}
+
+/* ====================================================================
+   [110] R41 / T-F1-3 — REPLACE ALL ACTS ON THE LIST IT SHOWED, OR ON
+   NOTHING.
+
+   THE TICKET: the Find box or the column can be changed AFTER Find All, and
+   Replace All then walked the data again with whatever the boxes said - so
+   with "ACME" listed (two cells) and the box edited to "A", it rewrote three,
+   one of them "Acme", and said "Replaced 3 cell(s)" in green. The change
+   reached the shared day file. Its fix: refuse when the terms have changed
+   since the list was made, and name the stale list. Run first on d6a36a6
+   (scratchpad jz/probes/p1_fr.mjs): 10 as expected - the three premises,
+   the paths that have to keep working (D1, D2, E1, J1, K1), the memory
+   control M0 and no page error - and 20 not.
+
+   WHAT THE LIST IS: the five inputs that decide which cells match (Find,
+   column, Match case, Whole word, Regex) and the row ARRAY it walked,
+   stamped by _runSearch and nowhere else. The Replace box is not one of
+   them: typing the replacement after Find All is the ordinary way to use
+   the dialog (R41d1). A change to any of the five is refused (R41a1, b1,
+   c1-c3), and so is a list whose rows a load replaced under the open dialog
+   (R41g1) - every load assigns a new array. With no list on screen there is
+   nothing to contradict, so Replace All straight from the boxes works as it
+   always did (R41e1, j1, k1). The refusal comes before the "replace with
+   an empty string?" question (R41l1): nobody is asked about a replace that
+   is not going to happen.
+
+   REPLACE ONE, the button on each listed row, was wrong the other way
+   round: it matched with whatever _state held - which a refused Replace All
+   has just filled from the boxes - and wrote the replacement the box held
+   at Find All. It now matches with the LISTED search (R41h3, h4), writes
+   what the Replace box says now (R41h1, h2), and asks before an emptied box
+   deletes text (R41i1), the way Replace All asks. It is deliberately not
+   held to the row array: it finds its one row by _id, which is what survives
+   a reorder (run_panes_e2e B2b).
+
+   THE STAMP HOLDS THE ROWS WEAKLY (R41m1). The dialog's state outlives the
+   dialog, so a strong reference would keep a replaced 200,000-row array
+   alive for the rest of the day. R41m0 is the control - with no list at
+   all, the old rows go once the screen has moved on - and "moved on"
+   includes another reconciliation's data being loaded, because one other
+   thing holds a replaced array for a while: Reco._dupPkMemo, which
+   ingestData seeds and loadVersionedFile does not. The collections are the
+   DevTools protocol's own (HeapProfiler.collectGarbage), so the browser
+   needs no flag.
+
+   MUTATION GRID: scratchpad/jz/mut/run8.py, 28 mutations x the 30 checks of
+   the section's own probe. Every one turned at least one check red. M1-M5
+   take a term out of TERMS, so out of the stamp as well; M24-M28 take it
+   out of the comparison alone. The section was also run on its own: 30 of
+   30 on the fix, the same 20 red as the probe on d6a36a6, and against M18
+   only R41m1 red - so the protocol's collection tells a weak reference
+   from a strong one:
+
+     M1  the Find box is not compared (out of TERMS)            -> a1-a4,f1,c1-c3,h1-h4,i1,i2,l1,m1
+     M2  the column is not compared                             -> b1,b2,c1-c3
+     M3  Match case is not compared                             -> c1-c3
+     M4  Whole word is not compared                             -> c2
+     M5  Regex is not compared, nor kept on the stamp           -> c3,h4
+     M6  the rows are not compared                              -> g1,g2
+     M7  Replace All does not ask whether the list is stale     -> a1-a4,f1,b1,b2,c1-c3,g1,g2,h3,l1
+     M8  the stale check comes after the empty-text question    -> l1
+     M9  a Find All that lists nothing keeps the old stamp      -> j1
+     M10 opening the dialog keeps the old stamp                 -> e1,k1
+     M11 Replace One matches with the boxes' terms              -> h3,h4
+     M12 Replace One writes the replacement from Find All       -> h1,h2,i1,i2
+     M13 Replace One takes the boxes' Regex for the replacement -> h4
+     M14 Replace One does not ask before deleting text          -> i1
+     M15 the sentence leaves out the checkboxes                 -> c1-c3
+     M16 the sentence leaves out the column                     -> b2,c1-c3
+     M17 the stamp is a copy of the rows, not the rows          -> d1,d2,f1
+     M18 the stamp holds the rows strongly                      -> m1
+     M19 the Replace box counts as a search term                -> d1,d2
+     M20 the refusal is not an error                            -> a3,b2,c1-c3,g2,l1
+     M21 the refusal does not say what the boxes say now        -> a4,c1-c3
+     M22 a reload under the list gets the generic sentence      -> g2 (NONE until g2 checked "loaded again")
+     M23 no list counts as a stale list                         -> e1,j1,k1
+     M24 only the comparison leaves out Find                    -> a1-a4,f1,h3,l1
+     M25 only the comparison leaves out the column              -> b1,b2
+     M26 only the comparison leaves out Match case              -> c1
+     M27 only the comparison leaves out Whole word              -> c2
+     M28 only the comparison leaves out Regex                   -> c3
+   NOT IN THE GRID: `matches = []` in _runSearch's nothing-to-find branch.
+   No click can reach a stale match there - the branch empties the results
+   table, _renderResults only runs after `matches` is set, and both writers
+   end in a new search - so no check can turn red. It is kept so that
+   `listed` is set whenever `matches` is, which _replaceOne relies on.
+   ==================================================================== */
+
+section(110, 'R41 T-F1-3 — Replace All acts on the list it showed, or on nothing');
+{
+  const RB = makeRoot('share-r41');
+  const brRB = await startBridge(RB.root, PORT_R41); procs.push(brRB.proc);
+  const ev = (w, src, arg) => w.page.evaluate(src + '(' + JSON.stringify(arg === undefined ? null : arg) + ')');
+  const dayTxt = rel => { try { return fs.readFileSync(path.join(RB.root, rel), 'utf8'); } catch (e) { return ''; } };
+  const sessDisk = id => {
+    const j = diskJson(RB.root, 'reco/recoSessions.json');
+    return j ? ((j[id] || {}).data || []).map(r => r.Doc + '=' + r.Vendor + '|' + r.Memo) : null;
+  };
+  const R41_MKTPL = `(async function (arg) {
+    const [ID, rows] = arg;
+    RecoTemplate.create();
+    const t = RecoTemplate._editing;
+    t.id = ID; t.name = ID;
+    t.columns = ['Doc', 'Vendor', 'Memo', 'Amount'].map(c => ({ name: c, label: c, formats: [], isValue: c === 'Amount', isDate: false }));
+    t.valueColumn = 'Amount'; t.displayColumns = ['Doc', 'Vendor', 'Memo', 'Amount'];
+    t.additionalColumns = [];
+    t.primaryKeys = ['Doc'];
+    const rc = window.confirm; window.confirm = () => true;
+    try { await RecoTemplate.saveTemplate(); } finally { window.confirm = rc; }
+    const live = AppState.recoTemplates.find(x => x.id === ID);
+    RecoTemplate.open(ID); App.closeModal(); AppState.activeRecoId = ID;
+    const rc2 = window.confirm; window.confirm = () => true;
+    try { await Reco.ingestData(live, rows.map(r => ({ Doc: r[0], Vendor: r[1], Memo: r[2], Amount: String(r[3]) })),
+                                ['Doc', 'Vendor', 'Memo', 'Amount']); }
+    finally { window.confirm = rc2; }
+    App.closeModal();
+    await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+    AppState.activeSubSection = 'reco'; App.navigate('reco');
+    await new Promise(r => setTimeout(r, 60));
+    return { day: Versioning.pathFor(live), rows: AppState.recoSessions[ID].data.map(r => r.Doc + '=' + r.Vendor) };
+  })`;
+  /* The dialog, used the way a person uses it: the boxes are changed and
+     their own input/change events fired, and the buttons are the dialog's
+     own, clicked. `answer` is what the next confirm() is answered. */
+  const R41_FR = `(async function (arg) {
+    const [ID, steps] = arg;
+    AppState.activeRecoId = ID;
+    const asked = []; let answer = true;
+    const rc = window.confirm;
+    window.confirm = q => { asked.push(String(q)); return answer; };
+    const btn = re => Array.from(document.querySelectorAll('#appModal button')).find(b => re.test(b.textContent));
+    const out = { clicks: [], listed: [], toasts: [] };
+    try {
+      for (const st of steps) {
+        if (st.open) { FindReplace.open(); await new Promise(r => setTimeout(r, 30)); continue; }
+        if (st.close) { App.closeModal(); continue; }
+        if (st.answer !== undefined) { answer = st.answer; continue; }
+        if (st.set) {
+          const m = { find: 'frFind', replace: 'frReplace', column: 'frColumn' };
+          for (const k of Object.keys(st.set)) {
+            if (m[k]) { const el = document.getElementById(m[k]); if (el) { el.value = st.set[k]; el.dispatchEvent(new Event('input', { bubbles: true })); } }
+            else {
+              const el = document.getElementById({ matchCase: 'frCase', wholeWord: 'frWord', regex: 'frRegex' }[k]);
+              if (el) { el.checked = !!st.set[k]; el.dispatchEvent(new Event('change', { bubbles: true })); }
+            }
+          }
+          continue;
+        }
+        if (st.toastsFromHere) { window.__toasts = []; continue; }
+        let b = null;
+        if (st.click === 'findAll') b = btn(/Find All/);
+        else if (st.click === 'replaceAll') b = btn(/Replace All/);
+        else if (/^row:/.test(st.click)) {
+          const tr = document.querySelectorAll('#frResults tbody tr')[Number(st.click.slice(4))];
+          b = tr ? tr.querySelector('button') : null;
+        }
+        out.clicks.push(st.click + ':' + (b ? 'clicked' : 'MISSING'));
+        if (b) b.click();
+        await new Promise(r => setTimeout(r, 250));
+        await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+        out.listed.push(document.querySelectorAll('#frResults tbody tr').length
+          + '/' + ((document.getElementById('frStatus') || {}).textContent || ''));
+      }
+    } finally { window.confirm = rc; }
+    out.toasts = (window.__toasts || []).map(x => x.kind + ': ' + x.msg);
+    out.asked = asked;
+    out.open = document.getElementById('appModal').classList.contains('show');
+    out.data = AppState.recoSessions[ID].data.map(r => r.Doc + '=' + r.Vendor + '|' + r.Memo);
+    App.closeModal();
+    await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+    return out;
+  })`;
+  const ROWS = [['D1', 'ACME Ltd', 'ref ACME', 10], ['D2', 'ACME Corp', 'BRAVO one', 20],
+                ['D3', 'Acme', 'BRAVO two', 30], ['D4', 'Beta', 'CHARLIE', 40], ['D5', 'Gamma', 'DELTA', 50]];
+  const ORIG = ROWS.map(r => r[0] + '=' + r[1] + '|' + r[2]);
+  const OPEN = { open: true };
+  const ACME = { set: { find: 'ACME', column: 'Vendor', matchCase: true, wholeWord: false, regex: false } };
+  const STALE = /Nothing was replaced/;
+  const listOk = (o, n) => !!o.listed[0] && o.listed[0].startsWith(n + '/');
+  let pg = null;
+  try {
+    pg = await openReco(browser, brRB);
+
+    /* ---------------- A, F: THE FIND BOX EDITED, AND THE WAY OUT ---------------- */
+    const fa = await ev(pg, R41_MKTPL, ['FR_A', ROWS]);
+    const a = await ev(pg, R41_FR, ['FR_A', [OPEN, ACME, { set: { replace: 'ZZ' } }, { click: 'findAll' },
+      { set: { find: 'A' } }, { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('A the Find box edited from ACME to A after Find All, then Replace All', a);
+    const aDay = dayTxt(fa.day);
+    check(listOk(a, 2) && a.clicks.join() === 'findAll:clicked,replaceAll:clicked',
+      'R41a premise: Find All listed the 2 Vendor cells holding ACME, and Replace All was clicked', a.listed);
+    check(a.data.join() === ORIG.join(),
+      'R41a1 (THE TICKET) nothing was replaced - the list on screen is for ACME, and the box now says A', a.data);
+    check(sessDisk('FR_A') && sessDisk('FR_A').join() === ORIG.join() && !/ZZ/.test(aDay),
+      'R41a2 ...on the shared folder either: reco/recoSessions.json and the day file are untouched',
+      { sess: sessDisk('FR_A'), zzInDay: /ZZ/.test(aDay) });
+    check(a.toasts.some(m => /^error/.test(m) && STALE.test(m) && /"ACME"/.test(m) && /Find All/.test(m))
+          && !a.toasts.some(m => /^success/.test(m)),
+      'R41a3 it says so, names the search the list is for, and says to press Find All - and says nothing green',
+      a.toasts);
+    check(a.toasts.some(m => /"A"/.test(m)), 'R41a4 ...and names what the box says now', a.toasts);
+
+    const f = await ev(pg, R41_FR, ['FR_A', [OPEN, { set: { find: 'A', column: 'Vendor', matchCase: true, replace: 'ZZ' } },
+      { click: 'findAll' }, { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('F the way out: Find All, then Replace All', f);
+    check(listOk(f, 3) && f.data.slice(0, 3).join() === 'D1=ZZCME Ltd|ref ACME,D2=ZZCME Corp|BRAVO one,D3=ZZcme|BRAVO two'
+          && f.data.slice(3).join() === ORIG.slice(3).join()
+          && f.toasts.some(m => /^success: Replaced 3 cell\(s\) across 3 row\(s\)/.test(m)),
+      'R41f1 after Find All lists the new search (3), Replace All replaces exactly those 3 and says 3', f);
+
+    /* ---------------- B: THE COLUMN CHANGED ---------------- */
+    const fb = await ev(pg, R41_MKTPL, ['FR_B', ROWS]);
+    const b = await ev(pg, R41_FR, ['FR_B', [OPEN, ACME, { set: { replace: 'YY' } }, { click: 'findAll' },
+      { set: { column: '__all__' } }, { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('B the column changed from Vendor to all standard columns', b);
+    check(listOk(b, 2) && b.data.join() === ORIG.join() && !/YY/.test(dayTxt(fb.day)),
+      'R41b1 (THE TICKET) the column changed after Find All: nothing replaced, on screen or in the day file', b.data);
+    check(b.toasts.some(m => /^error/.test(m) && STALE.test(m) && /Vendor/.test(m)),
+      'R41b2 ...and the refusal names the column the list is for', b.toasts);
+
+    /* ---------------- C: THE THREE CHECKBOXES ---------------- */
+    const fc = await ev(pg, R41_MKTPL, ['FR_C', ROWS]);
+    const c = await ev(pg, R41_FR, ['FR_C', [OPEN, ACME, { set: { replace: 'XX' } }, { click: 'findAll' },
+      { set: { matchCase: false } }, { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('C Match case unticked after Find All', c);
+    check(listOk(c, 2) && c.data.join() === ORIG.join() && !/XX/.test(dayTxt(fc.day))
+          && c.toasts.some(m => /^error/.test(m) && STALE.test(m)
+                                && /for "ACME" in Vendor, match case, and the boxes now say "ACME" in Vendor\./.test(m)),
+      'R41c1 Match case changed after Find All: nothing replaced, and the sentence names the checkbox that differs', c);
+    const fc2 = await ev(pg, R41_MKTPL, ['FR_C2', ROWS]);
+    const c2 = await ev(pg, R41_FR, ['FR_C2', [OPEN, ACME, { set: { replace: 'WW' } }, { click: 'findAll' },
+      { set: { wholeWord: true } }, { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('C2 Whole word ticked after Find All', c2);
+    check(listOk(c2, 2) && c2.data.join() === ORIG.join() && !/WW/.test(dayTxt(fc2.day))
+          && c2.toasts.some(m => /^error/.test(m) && STALE.test(m) && /now say "ACME" in Vendor, match case, whole word\./.test(m)),
+      'R41c2 Whole word changed after Find All: nothing replaced, and the sentence names it', c2);
+    const fc3 = await ev(pg, R41_MKTPL, ['FR_C3', ROWS]);
+    const c3 = await ev(pg, R41_FR, ['FR_C3', [OPEN, { set: { find: 'AC.E', column: 'Vendor', matchCase: true, wholeWord: false, regex: false, replace: 'VV' } },
+      { click: 'findAll' }, { set: { regex: true } }, { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('C3 Regex ticked after a Find All that listed nothing', c3);
+    check(listOk(c3, 0) && c3.data.join() === ORIG.join() && !/VV/.test(dayTxt(fc3.day))
+          && c3.toasts.some(m => /^error/.test(m) && STALE.test(m) && /now say "AC\.E" in Vendor, match case, regex\./.test(m)),
+      'R41c3 Regex changed after a Find All that found NOTHING: "No matches" is a list too, and nothing is replaced', c3);
+
+    /* ---------------- D: ONLY THE REPLACE BOX CHANGED ---------------- */
+    const fd = await ev(pg, R41_MKTPL, ['FR_D', ROWS]);
+    const d = await ev(pg, R41_FR, ['FR_D', [OPEN, ACME, { set: { replace: '' } }, { click: 'findAll' },
+      { set: { replace: 'ACME-X' } }, { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('D only the Replace box typed after Find All', d);
+    const dDay = dayTxt(fd.day);
+    check(listOk(d, 2) && d.data.slice(0, 2).join() === 'D1=ACME-X Ltd|ref ACME,D2=ACME-X Corp|BRAVO one'
+          && d.data.slice(2).join() === ORIG.slice(2).join()
+          && d.toasts.some(m => /^success: Replaced 2 cell\(s\) across 2 row\(s\)/.test(m)) && d.asked.length === 0,
+      'R41d1 typing the replacement AFTER Find All is the ordinary way to use the dialog, and it still works: '
+      + 'the 2 listed cells, and only they', d);
+    check(/ACME-X Ltd/.test(dDay) && /ACME-X Corp/.test(dDay), 'R41d2 ...and it reached the day file', /ACME-X/.test(dDay));
+
+    /* ---------------- E: NO FIND ALL AT ALL ---------------- */
+    const fe = await ev(pg, R41_MKTPL, ['FR_E', ROWS]);
+    const e = await ev(pg, R41_FR, ['FR_E', [OPEN, { set: { find: 'Beta', column: 'Vendor', matchCase: false, replace: 'BETA-2' } },
+      { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('E Replace All straight from the boxes, with no list on screen', e);
+    check(e.data[3] === 'D4=BETA-2|CHARLIE' && e.data.filter((x, i) => i !== 3).join() === ORIG.filter((x, i) => i !== 3).join()
+          && e.toasts.some(m => /^success: Replaced 1 cell/.test(m)) && /BETA-2/.test(dayTxt(fe.day)),
+      'R41e1 with no list on screen there is nothing to contradict, so Replace All works as it always did', e);
+
+    /* ---------------- G: THE DATA RELOADED UNDER THE DIALOG ---------------- */
+    const G7 = ROWS.concat([['D6', 'ACME Inc', 'new', 60], ['D7', 'ACME Two', 'new', 70]]);
+    const fg = await ev(pg, R41_MKTPL, ['FR_G', G7]);
+    const g = await pg.page.evaluate(async () => {
+      const ID = 'FR_G';
+      const tpl = AppState.recoTemplates.find(x => x.id === ID);
+      const api = window.pywebview.api;
+      const today = Versioning.pathFor(tpl);
+      /* YESTERDAY'S FILE: the same rows without the two added since. */
+      const txt = await api.read_file(today);
+      const yPath = Versioning.pathFor(tpl, new Date(Date.now() - 86400000));
+      await api.write_file(yPath, txt.split('\n').filter(l => !/ACME Inc|ACME Two/.test(l)).join('\n'));
+      const files = await Versioning.listFiles(tpl, true);
+      await Reco.loadVersionedFile(yPath, ID, files);
+      const before = AppState.recoSessions[ID].data.map(r => r.Doc);
+      /* A load the person started is still reading when they open Find &
+         Replace and press Find All. It lands after. */
+      FindReplace.open();
+      document.getElementById('frFind').value = 'ACME';
+      document.getElementById('frColumn').value = 'Vendor';
+      document.getElementById('frCase').checked = true;
+      document.getElementById('frReplace').value = 'R9';
+      const inFlight = Reco.loadVersionedFile(today, ID, files);
+      Array.from(document.querySelectorAll('#appModal button')).find(b => /Find All/.test(b.textContent)).click();
+      const listed = document.querySelectorAll('#frResults tbody tr').length;
+      await inFlight;
+      const rowsNow = AppState.recoSessions[ID].data.map(r => r.Doc);
+      const stillOpen = document.getElementById('appModal').classList.contains('show');
+      window.__toasts = [];
+      const ra = Array.from(document.querySelectorAll('#appModal button')).find(b => /Replace All/.test(b.textContent));
+      if (ra) ra.click();
+      await new Promise(r => setTimeout(r, 300));
+      await AppState.flush(); if (typeof Store.idle === 'function') await Store.idle();
+      const out = { before, listed, rowsNow, stillOpen, clicked: !!ra,
+        toasts: (window.__toasts || []).map(x => x.kind + ': ' + x.msg),
+        data: AppState.recoSessions[ID].data.map(r => r.Doc + '=' + r.Vendor) };
+      App.closeModal();
+      return out;
+    });
+    note('G the load landed under the open dialog, then Replace All', g);
+    check(g.before.join() === 'D1,D2,D3,D4,D5' && g.listed === 2 && g.rowsNow.join() === 'D1,D2,D3,D4,D5,D6,D7'
+          && g.stillOpen && g.clicked,
+      'R41g premise: the list showed 2 cells of yesterday\'s file, today\'s 7 rows landed under the still-open '
+      + 'dialog, and Replace All was clicked', g);
+    check(!g.data.some(x => /R9/.test(x)) && !/R9/.test(dayTxt(fg.day)),
+      'R41g1 nothing was replaced - the list on screen is about rows that are not there any more', g.data);
+    check(g.toasts.some(m => /^error/.test(m) && STALE.test(m) && /loaded again/.test(m) && /Find All/.test(m)),
+      'R41g2 ...and it says the data changed under the list, and to press Find All', g.toasts);
+
+    /* ---------------- H, I: REPLACE ONE ---------------- */
+    const fh = await ev(pg, R41_MKTPL, ['FR_H', [['D1', 'Gamma', 'm1', 1], ['D2', 'Gamma Two', 'm2', 2], ['D3', 'Other', 'm3', 3]]]);
+    const h = await ev(pg, R41_FR, ['FR_H', [OPEN, { set: { find: 'Gamma', column: 'Vendor', matchCase: true, regex: false, wholeWord: false, replace: 'G1' } },
+      { click: 'findAll' }, { set: { replace: 'G2' } }, { toastsFromHere: true }, { click: 'row:0' }]]);
+    note('H the Replace box changed from G1 to G2, then the first row\'s Replace', h);
+    check(listOk(h, 2) && h.clicks.join() === 'findAll:clicked,row:0:clicked',
+      'R41h premise: 2 listed, and the first row\'s Replace was clicked', h.clicks);
+    check(h.data[0] === 'D1=G2|m1' && h.data.slice(1).join() === 'D2=Gamma Two|m2,D3=Other|m3',
+      'R41h1 Replace One writes what the Replace box says NOW (G2), not what it said at Find All', h.data);
+    check(/G2/.test(dayTxt(fh.day)) && !/G1/.test(dayTxt(fh.day)),
+      'R41h2 ...and so does the day file', { g2: /G2/.test(dayTxt(fh.day)), g1: /G1/.test(dayTxt(fh.day)) });
+
+    const i1 = await ev(pg, R41_FR, ['FR_H', [OPEN, { set: { find: 'Gamma', column: 'Vendor', matchCase: true, replace: 'G3' } },
+      { click: 'findAll' }, { set: { replace: '' } }, { answer: false }, { toastsFromHere: true }, { click: 'row:0' }]]);
+    note('I the Replace box emptied, the row\'s Replace, answered No', i1);
+    check(listOk(i1, 1) && i1.asked.length === 1 && /empty/i.test(i1.asked[0]) && i1.data[1] === 'D2=Gamma Two|m2',
+      'R41i1 with the Replace box emptied, Replace One ASKS before deleting the matched text, and No changes nothing', i1);
+    const i2 = await ev(pg, R41_FR, ['FR_H', [OPEN, { set: { find: 'Gamma', column: 'Vendor', matchCase: true, replace: 'G3' } },
+      { click: 'findAll' }, { set: { replace: '' } }, { answer: true }, { click: 'row:0' }]]);
+    check(i2.data[1] === 'D2= Two|m2', 'R41i2 ...and Yes deletes it, which is what an empty Replace box means', i2.data);
+
+    await ev(pg, R41_MKTPL, ['FR_H3', [['D1', 'ACME Ltd', 'm', 1], ['D2', 'Beta', 'm', 2]]]);
+    const h3 = await ev(pg, R41_FR, ['FR_H3', [OPEN, { set: { find: 'ACME', column: 'Vendor', matchCase: true, replace: 'Q' } },
+      { click: 'findAll' }, { set: { find: 'Beta' } }, { toastsFromHere: true }, { click: 'replaceAll' }, { click: 'row:0' }]]);
+    note('H3 a refused Replace All, then the listed row\'s Replace', h3);
+    check(h3.clicks.join() === 'findAll:clicked,replaceAll:clicked,row:0:clicked' && h3.data.join() === 'D1=Q Ltd|m,D2=Beta|m',
+      'R41h3 after a refused Replace All, the listed row\'s Replace replaces the LISTED match (ACME), not the '
+      + 'box\'s new search (Beta)', h3);
+    await ev(pg, R41_MKTPL, ['FR_H4', [['D1', 'ACME Ltd', 'm', 1], ['D2', 'Beta', 'm', 2]]]);
+    const h4 = await ev(pg, R41_FR, ['FR_H4', [OPEN, { set: { find: 'AC(ME)', column: 'Vendor', matchCase: true, regex: true, replace: '$1-x' } },
+      { click: 'findAll' }, { set: { regex: false } }, { click: 'replaceAll' }, { click: 'row:0' }]]);
+    note('H4 a regex list, Regex unticked, a refused Replace All, then the row\'s Replace', h4);
+    check(h4.clicks.join() === 'findAll:clicked,replaceAll:clicked,row:0:clicked' && h4.data[0] === 'D1=ME-x Ltd|m',
+      'R41h4 ...and replaces it the way the listed search was made - as a regex, so $1 is the group (ME), not '
+      + 'two characters', h4.data);
+
+    /* ---------------- J, K: NO LIST ON SCREEN, NOTHING TO CONTRADICT ---------------- */
+    await ev(pg, R41_MKTPL, ['FR_J', ROWS]);
+    const j = await ev(pg, R41_FR, ['FR_J', [OPEN, ACME, { click: 'findAll' }, { set: { find: '' } }, { click: 'findAll' },
+      { set: { find: 'Beta', matchCase: false, replace: 'B2' } }, { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('J a Find All with the box emptied clears the list; then Replace All for Beta', j);
+    check(listOk(j, 2) && /^0\//.test(j.listed[1]) && j.data[3] === 'D4=B2|CHARLIE'
+          && j.toasts.some(m => /^success: Replaced 1 cell/.test(m)),
+      'R41j1 a Find All that clears the list leaves no list to keep to: Replace All for a new search then works', j);
+    await ev(pg, R41_MKTPL, ['FR_K', ROWS]);
+    const k = await ev(pg, R41_FR, ['FR_K', [OPEN, ACME, { click: 'findAll' }, { close: true }, OPEN,
+      { set: { find: 'Beta', matchCase: false, replace: 'B3' } }, { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('K the dialog closed and opened again, then Replace All for Beta', k);
+    check(listOk(k, 2) && k.data[3] === 'D4=B3|CHARLIE' && k.toasts.some(m => /^success: Replaced 1 cell/.test(m)),
+      'R41k1 a dialog opened again shows no list, so it holds Replace All to none', k);
+
+    /* ---------------- L: REFUSED BEFORE IT ASKS ---------------- */
+    await ev(pg, R41_MKTPL, ['FR_L', ROWS]);
+    const l = await ev(pg, R41_FR, ['FR_L', [OPEN, ACME, { set: { replace: '' } }, { click: 'findAll' },
+      { set: { find: 'A' } }, { toastsFromHere: true }, { click: 'replaceAll' }]]);
+    note('L a stale list and an empty Replace box', l);
+    check(listOk(l, 2) && l.asked.length === 0 && l.data.join() === ORIG.join()
+          && l.toasts.some(m => /^error/.test(m) && STALE.test(m)),
+      'R41l1 a stale list is refused BEFORE the "replace with empty string?" question: nobody is asked about a '
+      + 'replace that will not happen', l);
+
+    /* ---------------- M: THE STAMP DOES NOT KEEP A REPLACED FILE'S ROWS ALIVE ---------------- */
+    const cdp = await pg.ctx.newCDPSession(pg.page);
+    const collect = async () => {
+      await cdp.send('HeapProfiler.collectGarbage'); await sleep(200); await cdp.send('HeapProfiler.collectGarbage');
+    };
+    const reloadAndCollect = async ID => {
+      const r0 = await pg.page.evaluate(async ID => {
+        const tpl = AppState.recoTemplates.find(x => x.id === ID);
+        AppState.activeRecoId = ID;
+        window.__oldRows = new WeakRef(AppState.recoSessions[ID].data);
+        const files = await Versioning.listFiles(tpl, true);
+        await Reco.loadVersionedFile(Versioning.pathFor(tpl), ID, files);
+        return { replaced: AppState.recoSessions[ID].data !== window.__oldRows.deref() };
+      }, ID);
+      await ev(pg, R41_MKTPL, [ID + 'b', ROWS]);   // the screen moves on: another reconciliation is loaded
+      await collect();
+      return Object.assign(r0, await pg.page.evaluate(() => {
+        const L = (FindReplace._state || {}).listed;
+        return { alive: !!window.__oldRows.deref(), listedFind: L ? L.find : null };
+      }));
+    };
+    await ev(pg, R41_MKTPL, ['FR_M0', ROWS]);
+    await ev(pg, R41_FR, ['FR_M0', [OPEN, { set: { find: '' } }, { click: 'findAll' }]]);
+    const m0 = await reloadAndCollect('FR_M0');
+    note('M0 control: no list, a reload, another reconciliation loaded, a collection', m0);
+    check(m0.replaced && m0.listedFind === null && !m0.alive,
+      'R41m0 control: with no list at all, a replaced file\'s rows are collected once the screen has moved on', m0);
+    await ev(pg, R41_MKTPL, ['FR_M', ROWS]);
+    await ev(pg, R41_FR, ['FR_M', [OPEN, ACME, { click: 'findAll' }]]);
+    const m1 = await reloadAndCollect('FR_M');
+    note('M1 the same, with the ACME list stamped on the replaced rows', m1);
+    check(m1.replaced && m1.listedFind === 'ACME' && !m1.alive,
+      'R41m1 ...and so are they when a list was made on them: the stamp, still there, does not keep the old rows alive', m1);
+
+    check(pg.errors.length === 0, 'R41s no page or console error', pg.errors.slice(0, 5));
+  } finally {
+    try { if (pg) await pg.ctx.close(); } catch (e) {}
   }
 }
 

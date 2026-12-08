@@ -254,7 +254,7 @@ first mutation pass until I added the programmatic call).
 
 ---
 
-## T-F1-3  `_replaceAll` re-scans instead of using the list it showed
+## T-F1-3  ~~`_replaceAll` re-scans instead of using the list it showed~~  **FIXED** — by the ticket's first option: it refuses a list that is not the one it would act on
 
 **Where** `FindReplace._replaceAll`.
 
@@ -276,6 +276,120 @@ to match since the search).
 **Fix** Either refuse when `_readState()` shows the search terms have changed
 since `_runSearch`, naming the stale list, or replace only the listed
 `rowId`s. The first is the smaller change and matches how this app refuses.
+
+**CLOSED — by the ticket's first option. Replace All refuses a list that is not the one it would act
+on, and says which.**
+
+Measured first. Scratchpad `jz/probes/p1_fr.mjs`, whose 30 arms are the checks of `run_store_e2e`
+**`[110] R41`**: on `d6a36a6`, **10 as expected, 20 not**. The ten were:
+
+- the three premises;
+- the paths that have to keep working: D1, D2, E1, J1 and K1;
+- the memory control, M0;
+- the no-page-error check.
+
+Each phase has its own reconciliation, and every button is the dialog's own, clicked.
+
+| changed after Find All | the list on screen | Replace All on `d6a36a6` |
+| --- | --- | --- |
+| A the Find box, ACME → A | 2 Vendor cells | **3 cells**, "Acme" among them, under a green "Replaced 3 cell(s) across 3 row(s)". The day file on the share has all three |
+| B the column, Vendor → all standard columns | 2 | 3 cells across 2 rows, one of them a Memo cell |
+| C1 Match case unticked | 2 | 3 |
+| C2 Whole word ticked | 2 | the same 2, by luck: Whole word does not change which of these five cells match |
+| C3 Regex ticked | **"No matches"** | 2 |
+| G the data loaded again under the open dialog | 2 cells of yesterday's file | 4, two of them on rows that arrived after Find All |
+| L the Find box, with the Replace box empty | 2 | asked "Replace with empty string?", then deleted the "A" from 3 cells |
+
+**Replace One, the button on each listed row, was wrong the other way round.** It matched with
+whatever `_state` held, which a press of Replace All refills from the boxes. It also wrote the
+replacement the Replace box held at Find All:
+
+- **H.** The box was changed from G1 to G2 after Find All, and the row's Replace wrote **G1** under
+  a green "Replaced 1 cell".
+- **I.** The box was emptied, and the row's Replace wrote the old replacement without asking.
+- **H3.** Replace All for the box's new search was not refused. It rewrote that search's cell, so
+  the listed row's button had gone when the person reached for it.
+- **H4.** With a regex list and Regex unticked, the row's Replace answered "No change".
+
+**What was built** (handover §41.2 has the reasons):
+
+- **The stamp.** `_runSearch`, and nothing else, records what the list on screen is, in
+  `FindReplace._state.listed`. That is the five inputs that decide which cells match (Find, column,
+  Match case, Whole word, Regex) and the row array the search walked. Opening the dialog and a Find
+  All that lists nothing clear it, because there is then no list on screen (R41k1, R41j1).
+- **The refusal**, in `_replaceAll`, comes before the "replace with empty string?" question
+  (R41l1). It is an error that names the list's search and the boxes' search, for example: "the
+  list on screen is for "ACME" in Vendor, match case, and the boxes now say "A" in Vendor, match
+  case. Press Find All to list what that matches, then Replace All" (R41a1–a4, b1, b2, c1–c3).
+  When a load has replaced the rows under the list, it says the data was loaded again after Find
+  All (R41g1, g2). Every load assigns `sess.data` a new array, so identity is the test.
+- **Not refused.** Typing the replacement after Find All is how the dialog is meant to be used,
+  and it still works (R41d1, d2). So does Replace All with no list on screen, straight from the
+  boxes as before (R41e1).
+- **Replace One** matches with the listed search (R41h3, h4) and writes what the Replace box says
+  now (R41h1, h2). It asks before an emptied box deletes text (R41i1, i2). It is not held to the
+  row array, because it finds its row by `_id` (run_panes_e2e B2b).
+- **The stamp holds the rows weakly.** The dialog's state outlives the dialog, so a strong
+  reference would keep a replaced file's rows alive for the rest of the session (R41m1, with R41m0
+  as its control).
+
+**Why not the second option**, replacing only the listed `rowId`s:
+
+- **A changed term.** There is no honest reading of which search the person meant.
+- **A reload.** `loadVersionedFile` re-mints every `_id`, so the list names rows that are not
+  there.
+
+**C2 is refused, although `d6a36a6` happened to rewrite the right two cells.** The refusal is about
+the terms, not the outcome.
+
+**Found on the way: T-26-13.** The memory arm first failed on the fix. A heap snapshot showed the
+replaced rows were held by `Reco._dupPkMemo` even with no list at all (handover §41.3).
+
+**The test.** `run_store_e2e` **`[110] R41`** has 30 checks, the probe's arms one for one.
+
+**Mutation grid** (scratchpad `jz/mut/run8.py`: 28 mutations, each run against the probe's 30
+arms). **All 28 measured**:
+
+- **M22 needed a probe fix first.** Its first run measured nothing, because G2 checked "Nothing was
+  replaced" and "Find All" but not the sentence its label promised. G2 now checks for "loaded
+  again".
+- **M1–M21 and M23 ran before that clause was added.** A stricter check can only add reds.
+- **M1–M5 against M24–M28.** M1–M5 take a term out of `TERMS`, which removes it from the comparison
+  and from the stamp. M24–M28 remove it from the comparison only.
+
+| mutation | went red |
+| --- | --- |
+| M1 the Find box is not compared (out of `TERMS`) | R41a1–a4, f1, c1–c3, h1–h4, i1, i2, l1, m1 |
+| M2 the column is not compared | R41b1, b2, c1–c3 |
+| M3 Match case is not compared | R41c1–c3 |
+| M4 Whole word is not compared | R41c2 |
+| M5 Regex is not compared, nor kept on the stamp | R41c3, h4 |
+| M6 the rows are not compared | R41g1, g2 |
+| M7 Replace All does not ask whether the list is stale | R41a1–a4, f1, b1, b2, c1–c3, g1, g2, h3, l1 |
+| M8 the stale check comes after the empty-replacement question | R41l1 |
+| M9 a Find All that lists nothing keeps the old stamp | R41j1 |
+| M10 opening the dialog keeps the old stamp | R41e1, k1 |
+| M11 Replace One matches with the boxes' terms, not the list's | R41h3, h4 |
+| M12 Replace One writes the replacement from Find All | R41h1, h2, i1, i2 |
+| M13 Replace One takes the boxes' Regex for the replacement | R41h4 |
+| M14 Replace One does not ask before deleting text | R41i1 |
+| M15 the sentence leaves out the checkboxes | R41c1–c3 |
+| M16 the sentence leaves out the column | R41b2, c1–c3 |
+| M17 the stamp is a copy of the rows, not the rows | R41d1, d2, f1 |
+| M18 the stamp holds the rows strongly | R41m1 |
+| M19 the Replace box counts as a search term | R41d1, d2 |
+| M20 the refusal is not an error | R41a3, b2, c1–c3, g2, l1 |
+| M21 the refusal does not say what the boxes say now | R41a4, c1–c3 |
+| M22 a reload under the list gets the generic sentence | R41g2 (NONE until G2 checked for "loaded again") |
+| M23 no list counts as a stale list | R41e1, j1, k1 |
+| M24 only the comparison leaves out Find | R41a1–a4, f1, h3, l1 |
+| M25 only the comparison leaves out the column | R41b1, b2 |
+| M26 only the comparison leaves out Match case | R41c1 |
+| M27 only the comparison leaves out Whole word | R41c2 |
+| M28 only the comparison leaves out Regex | R41c3 |
+
+**Not in the grid:** `matches = []` in `_runSearch`'s nothing-to-find branch. No click can reach a
+stale match there. It is kept so that `listed` is set whenever `matches` is (handover §41.4).
 
 ---
 
@@ -2087,6 +2201,38 @@ says about a key latched mid-session.
 
 Then run the same four routes against a split file latched at boot (F17), which has not been
 measured.
+
+## T-26-13  A replaced file's rows stay in memory until the next ingest, held by the duplicate-key memo
+
+**Where** `apps/Reco.html`: `Reco._dupPkMemo`, `Reco._seedDupPk` and `Reco._dupPkCounts`.
+
+**What** The memo of how many loaded rows share each key keeps the row ARRAY it counted (`data`),
+so that it can tell when it is stale. `ingestData` reseeds it, and an override check rebuilds it on
+demand. Nothing else touches it. So a load that replaces `sess.data` some other way, such as
+`Reco.loadVersionedFile`, leaves the memo holding the array it replaced.
+
+Measured while checking T-F1-3's memory arm, with scratchpad `jz/diag/p1m.mjs` on the T-F1-3 build
+(which does not touch the memo):
+
+- **The old rows stayed.** `Reco.loadVersionedFile` replaced a five-row session, with no Find &
+  Replace list made at all. The old array survived two full collections.
+- **The memo held them.** A heap snapshot's shortest strong path to the array runs `Reco` →
+  `_dupPkMemo` → `data`.
+- **An ingest released them.** Once another reconciliation's data was ingested, which reseeds the
+  memo, the same array was collected (`jz/diag/p1m2.mjs`, its control arm).
+
+**Why it is only a ticket** Nothing is wrong on screen or in a file. `_dupPkCounts` compares the
+array's identity and length before it trusts the map, so a stale memo is never read. The cost is
+memory, and it is bounded: one array, the last one counted, until the next ingest or override
+check. On a 200,000-row file that is a second copy of the rows for as long as the person works on
+what they reloaded.
+
+**Fix** Hold the array weakly (`new WeakRef(sess.data)`, compared with `.deref()`), as T-F1-3's
+stamp does. The comparison `_dupPkCounts` makes today still holds, and a collected array simply
+misses. Clearing the memo instead would have to be done at every place that assigns `sess.data`.
+
+**Test** `jz/diag/p1m.mjs`'s control arm, which has no second ingest: reload and collect twice. Today
+the old array is still alive and the snapshot names `_dupPkMemo`. After the fix it is gone.
 
 ## T-30-1  (CLOSED — fixed by RC-14) A spreadsheet-mode fill drag over an added column bypasses the store
 

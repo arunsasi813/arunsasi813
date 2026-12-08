@@ -252,6 +252,20 @@ belongs to a colleague's entry, so correct it if it has already been written dow
 Nothing has to be done to existing references. The ones already on the shared folder keep their
 old shape and still work everywhere. Details: handover §17.
 
+## Find & Replace
+
+**Find All** lists the cells a search matches, and **Replace All** changes the cells in that list.
+If you change the Find box, the column or one of the three checkboxes after Find All, Replace All
+changes nothing. It says why: the list on screen is for one search and the boxes now say another.
+It also refuses if the data was loaded again while the dialog was open, because the list is then
+about rows that are not there any more. Either way, press **Find All** again, then **Replace All**.
+Typing the replacement after Find All is fine, because the replacement is not part of the search.
+With no list on screen, Replace All works straight from the boxes, as it always did.
+
+The **Replace** button on a listed row replaces that row's match, found the way the list was found,
+with what the Replace box says now. If the box is empty it asks first, because that deletes the
+matched text. Details: handover §41.
+
 ## Tests
 
 ```bash

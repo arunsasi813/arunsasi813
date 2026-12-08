@@ -7041,7 +7041,75 @@ const FindReplace = {
        commit already survive this. */
     paneKey: null,
     tplId: null,
-    matches: []            // { rowIdx, rowId, col, value, isExtra }
+    matches: [],           // { rowIdx, rowId, col, value, isExtra }
+    /* T-F1-3. THE SEARCH THE LIST ON SCREEN WAS MADE WITH: the five terms
+       and the row array it walked, stamped by _runSearch and nowhere else;
+       null while no list is on screen. The boxes cannot say this. They are
+       whatever the person typed since, and _readState copies them into the
+       fields above on every press of Replace All, which is how Replace All
+       came to rewrite the cells of a search nobody had looked at.
+       The array is held WEAKLY. This state outlives the dialog, so a strong
+       reference would keep a file's rows alive after the next load replaced
+       them - a second copy of a 200,000-row session, for the rest of the
+       day, because somebody once pressed Find All. */
+    listed: null
+  },
+
+  /* The five inputs that decide WHICH cells match. The Replace box is not one
+     of them: typing the replacement after Find All is the ordinary way to use
+     this dialog, and it changes what the listed cells become, not which they
+     are. */
+  TERMS: ['find', 'column', 'matchCase', 'wholeWord', 'regex'],
+
+  _terms(o) {
+    const t = {};
+    FindReplace.TERMS.forEach(k => { t[k] = o[k]; });
+    return t;
+  },
+
+  /* "ACME" in Vendor, match case - the words the refusal uses for a search. */
+  _describe(t) {
+    const col = t.column === '__all__' ? 'all standard columns'
+      : String(t.column || '').indexOf('extra:') === 0 ? String(t.column).slice(6) : t.column;
+    return '"' + t.find + '" in ' + col + (t.matchCase ? ', match case' : '')
+      + (t.wholeWord ? ', whole word' : '') + (t.regex ? ', regex' : '');
+  },
+
+  /* T-F1-3. WHY THE LIST ON SCREEN IS NOT THE ONE REPLACE ALL WOULD ACT ON,
+     or null. Replace All re-walks the data with the boxes' terms - it always
+     has - so when the person changed a term after Find All, or the rows
+     were loaded again under the open dialog, it rewrote cells that were
+     never in the list they were reading, and its green count was about
+     those. The ticket's own fix, and how this app refuses: say which list
+     is stale and what to press. Not "replace only the listed rows": with
+     the terms changed there is no honest reading of which search was meant.
+
+     NO LIST, NOTHING TO CONTRADICT: Replace All straight from the boxes,
+     without Find All, works as it always did.
+
+     THE ROWS BY IDENTITY. Every load that replaces a reconciliation's data
+     assigns a new array (a reload, Add Data's concat, a restore, a clear),
+     and a pane's view reads `data` through to the owned session, so the
+     array is the same object for as long as the rows are the same rows. A
+     replaced array that has since been collected derefs to undefined, which
+     is not the array on screen either.
+     Replace One is deliberately NOT held to this: it finds its one row by
+     _id, which is exactly what survives a reorder (run_panes_e2e B2b). */
+  _staleList(sess) {
+    const s = FindReplace._state, was = s.listed;
+    if (!was) return null;
+    const now = FindReplace._terms(s);
+    if (FindReplace.TERMS.some(k => now[k] !== was[k])) {
+      return 'Nothing was replaced: the list on screen is for ' + FindReplace._describe(was)
+        + ', and the boxes now say ' + FindReplace._describe(now) + '. Press Find All to list what '
+        + 'that matches, then Replace All.';
+    }
+    if (was.rows.deref() !== sess.data) {
+      return 'Nothing was replaced: the data was loaded again after Find All, so the list on '
+        + 'screen is about rows that are not there any more. Press Find All to search what is '
+        + 'there now, then Replace All.';
+    }
+    return null;
   },
 
   /* The (template, session) every search and every write in this dialog acts
@@ -7076,6 +7144,7 @@ const FindReplace = {
     FindReplace._state.paneKey = ((typeof Panes !== 'undefined' && Panes.owner()) || {}).key || 'p0';
     FindReplace._state.tplId = id;
     FindReplace._state.matches = [];
+    FindReplace._state.listed = null;
     FindReplace._renderModal();
   },
 
@@ -7136,8 +7205,10 @@ const FindReplace = {
     s.regex     = !!document.getElementById('frRegex')?.checked;
   },
 
-  _buildMatcher() {
-    const s = FindReplace._state;
+  /* `t` is the terms to match with: the boxes' (FindReplace._state, the
+     default), or the listed search's (T-F1-3, Replace One). */
+  _buildMatcher(t) {
+    const s = t || FindReplace._state;
     if (!s.find) return null;
     if (s.regex) {
       try {
@@ -7155,9 +7226,10 @@ const FindReplace = {
 
   /* Plain-text mode replaces literally ($& / $1 have no special meaning);
      regex mode keeps JavaScript's $1 group references. */
-  _replacement() {
+  _replacement(text, regex) {
     const s = FindReplace._state;
-    return s.regex ? s.replace : () => s.replace;
+    const r = text === undefined ? s.replace : text;
+    return (regex === undefined ? s.regex : regex) ? r : () => r;
   },
 
   _columnsToSearch(tpl) {
@@ -7179,6 +7251,9 @@ const FindReplace = {
     if (!rx) {
       document.getElementById('frResults').innerHTML = '';
       document.getElementById('frStatus').textContent = '';
+      /* No list on screen now, so there is none for Replace All to keep to. */
+      FindReplace._state.matches = [];
+      FindReplace._state.listed = null;
       return;
     }
     const cols = FindReplace._columnsToSearch(tpl);
@@ -7199,6 +7274,11 @@ const FindReplace = {
       });
     });
     FindReplace._state.matches = matches;
+    /* T-F1-3: what this list IS - the terms it was found with and the rows
+       it walked - for Replace All to compare the boxes against, and for
+       Replace One to match with. */
+    FindReplace._state.listed = Object.assign(FindReplace._terms(FindReplace._state),
+                                              { rows: new WeakRef(sess.data) });
     FindReplace._renderResults();
   },
 
@@ -7259,7 +7339,19 @@ const FindReplace = {
     const s = FindReplace._state;
     const m = s.matches[matchIndex];
     if (!m || m.isExtra) return;
-    const rx = FindReplace._buildMatcher(); if (!rx) return;
+    /* T-F1-3. THE ROW IS FROM THE LIST, SO THE MATCH IS TOO: matched with the
+       listed search, not with _state, which a refused Replace All has just
+       filled from whatever the boxes say now. And THE REPLACEMENT IS THE BOX'S
+       NOW: the button wrote the text that was in the box at Find All, so
+       typing a different one and clicking Replace wrote the old one under a
+       green "Replaced 1 cell". An emptied box means "delete the match", and
+       is asked about the way Replace All asks. */
+    const was = s.listed;     // set whenever `matches` is: _runSearch writes both
+    const rx = FindReplace._buildMatcher(was); if (!rx) return;
+    const box = document.getElementById('frReplace');
+    const rep = box ? box.value : s.replace;
+    if (rep === '' && !confirm('Replace with an empty string? The matching text in this cell will be '
+      + 'deleted.')) return;
 
     /* BY _id, NOT BY INDEX. `sess.data[m.rowIdx]` was an index minted while
        the search ran; a reload, a re-sort or a colleague's data arriving in
@@ -7272,7 +7364,7 @@ const FindReplace = {
     }
     const oldVal = row[m.col] == null ? '' : String(row[m.col]);
     rx.lastIndex = 0;
-    const newVal = oldVal.replace(rx, FindReplace._replacement());
+    const newVal = oldVal.replace(rx, FindReplace._replacement(rep, was.regex));
     if (newVal === oldVal) {
       U.toast('No change', 'error');
       return;
@@ -7305,6 +7397,10 @@ const FindReplace = {
     const tpl = S.tpl, sess = S.sess;
     const s = FindReplace._state;
     if (!s.find) { U.toast('Enter something to find', 'error'); return; }
+    /* T-F1-3. Before the confirm below, so nobody is asked about a replace
+       that is not going to happen. */
+    const stale = FindReplace._staleList(sess);
+    if (stale) { U.toast(stale, 'error'); return; }
     if (s.replace === '') {
       if (!confirm('Replace with empty string? Matching text in every match will be deleted.')) return;
     }
