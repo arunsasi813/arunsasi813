@@ -7433,7 +7433,19 @@ its mutation showed the fallback was unreachable, because `_runSearch` writes `m
 - **The memory arm had no control** (41.3). An arm that says "this does not keep X alive" needs a
   run that shows X dies without it.
 
-### 41.6 What is left
+### 41.6 The net
+
+This round changes two of [82]'s must-guard writers, `_replaceOne` and `_replaceAll`, so §40.6's
+rule applied: [82] ran on its own before the push, and passed 16 of 16. The full net then ran on
+`98cda95`. Every suite and pytest passed: **3,371** end-to-end checks, of which `run_store_e2e`
+has 1,172, R41's 30 among them. pytest ran 83 cases, with 1 skipped.
+
+The first run was lost to a container restart, 301 checks into the store suite's [43]. Its log
+shows the browser closed under it ("Target page, context or browser has been closed") with no
+check failed. The fourteen suites before it had all passed on the same commit, and the net was
+then run again from the start.
+
+### 41.7 What is left
 
 - **T-26-13**: the duplicate-key memo holds a replaced file's rows until the next ingest.
 - **Replace One is not held to the row array, on purpose** (41.2). After a reload, a listed row's
