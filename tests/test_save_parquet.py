@@ -1,6 +1,8 @@
 """Parquet wherever a table can be saved: the rows behind a bar, the dashboard and
 summary tables, a small table from the interface — typed, and the same rows as Excel/CSV."""
 
+from pathlib import Path
+
 import openpyxl
 import polars as pl
 import pytest
@@ -109,4 +111,4 @@ def test_the_save_dialog_offers_the_chosen_type_first():
         def save_dialog(self, p):
             assert p["types"][0] == "Parquet (*.parquet)" and p["filename"].endswith(".parquet")
             return {"path": "/x/rows.xlsx"}            # typed the wrong ending: the format chosen wins
-    assert app._ask_path(Fake(), "rows.parquet", "", "parquet") == "/x/rows.parquet"
+    assert Path(app._ask_path(Fake(), "rows.parquet", "", "parquet")) == Path("/x/rows.parquet")
