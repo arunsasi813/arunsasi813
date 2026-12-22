@@ -1037,11 +1037,17 @@ def analyse(lf: pl.LazyFrame, spec: dict, columns: list[str] | None = None) -> d
             "notes": notes, "columns": columns, "fields": profile(lf)}
 
 
+def detail_rows(lf: pl.LazyFrame, filters: list[dict], columns: list[str] | None = None) -> pl.LazyFrame:
+    """Every row behind a clicked bar, slice or pivot cell — what Save writes."""
+    columns = columns if columns is not None else lf.collect_schema().names()
+    return _apply_report_filters(lf, {"filters": filters}, columns)
+
+
 def detail(lf: pl.LazyFrame, filters: list[dict], columns: list[str] | None = None,
            limit: int = 500) -> dict:
     """Drill-through: the rows behind a clicked bar, slice or pivot cell."""
     columns = columns if columns is not None else lf.collect_schema().names()
-    sub = _apply_report_filters(lf, {"filters": filters}, columns)
+    sub = detail_rows(lf, filters, columns)
     df, n = pl.collect_all([sub.head(max(1, int(limit))), sub.select(pl.len())])
     return {"ok": True, "columns": df.columns, "total": int(n.item()), "shown": df.height,
             "rows": [["" if v is None else str(v) for v in r] for r in df.iter_rows()],

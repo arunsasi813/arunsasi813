@@ -929,7 +929,9 @@ table.matrix tr.unas td.fn{color:var(--faint)}
         </div>
         <div class="f" style="margin-top:10px">
           <button class="btn pri" id="doFind">Search</button>
-          <button class="btn" id="findExport" title="Every matching row of every ticked file — no row cap — with SOURCE_FILE, MATCHED_IN and MATCH_KEY, and the values not found, written to the Output tab's folder and format">Export every match</button>
+          <button class="btn" id="findExport" title="Every matching row of every ticked file — no row cap — with SOURCE_FILE, MATCHED_IN and MATCH_KEY, and the values not found, written to the Output tab's folder">Export every match</button>
+          <label class="lbl" style="min-width:0">as</label><select id="findFmt" title="Excel puts the values not found on a sheet of their own; CSV and Parquet write them to a file beside the matches">
+            <option value="xlsx">Excel</option><option value="csv">CSV</option><option value="parquet">Parquet</option></select>
           <button class="btn sm" id="findFromCol">Use the ticked column</button>
           <span class="stat" style="margin-left:auto" id="findInfo"></span>
         </div>
@@ -970,6 +972,7 @@ table.matrix tr.unas td.fn{color:var(--faint)}
             <label class="lbl">Rows</label><input type="number" id="dmRows" value="200" min="10" max="5000" style="width:72px;height:24px">
             <button class="btn sm" id="dmPrev" disabled>‹ Prev</button><span class="stat" id="dmPage"></span><button class="btn sm" id="dmNext" disabled>Next ›</button>
             <button class="btn sm" id="dmCount" title="How many rows this view leaves — in this file and in every ticked file">Count rows</button>
+            <div class="menu"><button class="btn sm" id="dmSaveBtn" title="This file through the view — every row, not just this page — to Excel, CSV or Parquet">Save as ▾</button><div class="menu-pop" id="dmSaveMenu"><button data-save="xlsx">Excel .xlsx</button><button data-save="csv">CSV .csv</button><button data-save="parquet">Parquet .parquet</button></div></div>
           </div>
           <div id="dmStatOut"></div>
           <div class="gridwrap" id="dmGrid"><div class="empty">Click a file on the left — Parquet, CSV, TXT or Excel, of any size. Its first rows show here; set columns, filters and a sort on the left.</div></div>
@@ -1245,6 +1248,7 @@ table.matrix tr.unas td.fn{color:var(--faint)}
             <button data-exp="xlsx:dashboard">Dashboard → Excel</button>
             <button data-exp="xlsx:summaries">Summaries → Excel</button>
             <button data-exp="csv:both">Every table → CSV files</button>
+            <button data-exp="parquet:both" title="A Parquet file for each card and each summary tab — numbers stored as numbers">Every table → Parquet files</button>
             <hr><div class="mh">Web page</div>
             <button data-exp="html:studio" title="Every Studio visual with the numbers shown now — one page that opens in any browser">Studio visuals → HTML page</button>
             <hr><div class="mh">With every Run</div>
@@ -1367,7 +1371,7 @@ table.matrix tr.unas td.fn{color:var(--faint)}
   </div>
 </div></div>
 <div class="modal" id="drill"><div class="box">
-  <header><h3 id="drillTitle">Rows</h3><button class="btn sm" id="drillCopy" title="Copy as tab-separated text — paste into Excel">Copy</button><button class="btn sm" id="drillClose">Close</button></header>
+  <header><h3 id="drillTitle">Rows</h3><div class="menu"><button class="btn sm" id="drillSaveBtn" title="Every row behind it — not only those shown — to Excel, CSV or Parquet">Save as ▾</button><div class="menu-pop" id="drillSaveMenu"><button data-save="xlsx">Excel .xlsx</button><button data-save="csv">CSV .csv</button><button data-save="parquet">Parquet .parquet</button></div></div><button class="btn sm" id="drillCopy" title="Copy as tab-separated text — paste into Excel">Copy</button><button class="btn sm" id="drillClose">Close</button></header>
   <div class="minfo" id="drillInfo"></div>
   <div class="mbody" id="drillBody"></div>
 </div></div>
@@ -2157,6 +2161,9 @@ $("#pickOut").onclick = async () => {
 $("#outFolder").onchange = e => S.output.folder = e.target.value.trim();
 $("#outName").onchange   = e => S.output.basename = e.target.value.trim() || "extract";
 $("#outFormat").onchange = e => { S.output.format = e.target.value; syncOutput(); };
+// Bulk search writes in the Output tab's format until it is given one of its own
+$("#findFmt").onchange = () => { S.findFmtOwn = true; };
+function syncFindFmt(){ if (!S.findFmtOwn && ["xlsx", "csv", "parquet"].includes(S.output.format)) $("#findFmt").value = S.output.format; }
 $("#outDelim").onchange  = e => S.output.delimiter = e.target.value;
 $("#outQuote").onchange  = e => S.output.quote_style = e.target.value;
 $("#outHeader").onchange = e => S.output.header = e.target.checked;
@@ -2165,6 +2172,7 @@ $("#outOverwrite").onchange = e => S.output.overwrite = e.target.checked;
 $("#outAutofilter").onchange = e => S.output.autofilter = e.target.checked;
 $$("input[name=omode]").forEach(r => r.onchange = e => S.output.mode = e.target.value);
 function syncOutput(){
+  syncFindFmt();
   const x = S.output.format === "xlsx", pq = S.output.format === "parquet";
   $("#outDelimGrp").style.display = x || pq ? "none" : "";
   $("#outQuoteGrp").style.display = x || pq ? "none" : "";
@@ -3711,8 +3719,9 @@ async function openDrill(filters, title){
   $("#drill").classList.add("on");
   const viaSetup = at.report || (groupRel() ? groupReport() : null);
   const scope = S.anScope === "all" ? "all" : (viaSetup ? "preview" : "active");
-  const r = viaSetup ? await api().ws_drill({workspace: setupPayload(), report: viaSetup, scope, filters, limit: 500})
-                     : await api().drill({job: openJob(), scope, filters, limit: 500});
+  const args = viaSetup ? {workspace: setupPayload(), report: viaSetup, scope, filters, limit: 500} : {job: openJob(), scope, filters, limit: 500};
+  S.lastDrillAsk = {viaSetup: !!viaSetup, args};
+  const r = viaSetup ? await api().ws_drill(args) : await api().drill(args);
   if (!r?.ok){ $("#drillInfo").textContent = r?.error || "Could not read the rows."; return; }
   S.lastDrill = r;
   $("#drillInfo").textContent = `${r.total.toLocaleString()} row${r.total === 1 ? "" : "s"}${r.total > r.shown ? ` — showing the first ${r.shown.toLocaleString()}` : ""}` +
@@ -3721,6 +3730,33 @@ async function openDrill(filters, title){
     r.rows.map(row => `<tr>${row.map(v => `<td class="${v === "" ? "nul" : (NUMRX.test(v) ? "num" : "")}" title="${esc(v)}">${v === "" ? "·" : esc(v)}</td>`).join("")}</tr>`).join("") + `</tbody></table>`;
 }
 $("#drillClose").onclick = () => $("#drill").classList.remove("on");
+$("#drillSaveBtn").onclick = e => { e.stopPropagation(); $("#drillSaveMenu").parentElement.classList.toggle("open"); };
+$("#drillSaveMenu").addEventListener("click", async e => {
+  const b = e.target.closest("[data-save]"); if (!b || !S.lastDrillAsk) return;
+  const q = S.lastDrillAsk, name = ($("#drillTitle").textContent || "rows").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 80);
+  $("#drillInfo").textContent = "Saving every row…";
+  const args = {...q.args, save: b.dataset.save, name, folder: S.output.folder};
+  const r = q.viaSetup ? await api().ws_drill(args) : await api().drill(args);
+  if (!r?.ok){ $("#drillInfo").textContent = r?.cancelled ? "Not saved." : (r?.error || "Not saved."); if (!r?.cancelled) say(r?.error || "Not saved.", "err"); return; }
+  $("#drillInfo").innerHTML = `Saved ${r.rows.toLocaleString()} row${r.rows === 1 ? "" : "s"} — <a class="link" data-openf="${esc(r.written[0])}">${esc(r.written[0])}</a>`;
+  $("#drillInfo").querySelector("[data-openf]").onclick = () => api().open_file(r.written[0]);
+  say(`Saved ${r.rows.toLocaleString()} rows — ${r.written[0]}`, "ok");
+});
+$("#dmSaveBtn").onclick = e => { e.stopPropagation(); $("#dmSaveMenu").parentElement.classList.toggle("open"); };
+$("#dmSaveMenu").addEventListener("click", async e => {
+  const b = e.target.closest("[data-save]"); if (!b) return;
+  const f = dmFile(); if (!f){ say("Click a file on the left first.", "err"); return; }
+  if (!S.output.folder){ say("Choose a folder to write to — Data → Convert & export, or the Output tab.", "err"); return; }
+  const stem = f.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
+  busy(true); $("#btnCancel").style.display = ""; say(`Saving ${stem} as ${b.dataset.save.toUpperCase()}…`);
+  const r = await api().data_export({files: [f], source: job().source, folder: S.output.folder, name: `${stem}_view`,
+                                     format: b.dataset.save, mode: "one", add_source: false, view: dmReadView(), output: S.output});
+  busy(false); $("#btnCancel").style.display = "none"; $("#btnCancel").disabled = false;
+  if (!r?.ok){ say(r?.error || "Not saved.", r?.cancelled ? "" : "err"); return; }
+  $("#dmInfo").innerHTML = `Saved ${r.rows.toLocaleString()} rows — ` + r.written.map(p => `<a class="link" data-openf="${esc(p)}">${esc(p.split(/[\\/]/).pop())}</a>`).join(", ");
+  $("#dmInfo").querySelectorAll("[data-openf]").forEach(a => a.onclick = () => api().open_file(a.dataset.openf));
+  say(`Saved ${r.rows.toLocaleString()} rows — ${r.written.join(", ")}`, "ok");
+});
 
 /* ---------------- command palette (Ctrl+K) ----------------
    Every tab, the main actions and the saved setups, found by a few letters of any word. */
@@ -5254,7 +5290,9 @@ $("#findExport").onclick = async () => {
   if (!params.values){ say("Type, paste or load at least one value to look for.", "err"); return; }
   if (!S.output.folder){ say("Choose an output folder on the Output tab.", "err"); show("out"); return; }
   busy(true); $("#btnCancel").style.display = ""; say("Exporting every match…");
-  const r = await api().find_export({job: {...job(), find_scope: params.scope === "column" ? [params.column] : []}, params});
+  const j = job();
+  syncFindFmt();                        // the Output tab's format, unless one was picked here
+  const r = await api().find_export({job: {...j, output: {...j.output, format: $("#findFmt").value}, find_scope: params.scope === "column" ? [params.column] : []}, params});
   busy(false); $("#btnCancel").style.display = "none"; $("#btnCancel").disabled = false;
   if (!r?.ok){ say(r?.error || "Export failed.", r?.cancelled ? "" : "err"); return; }
   $("#findFiles").innerHTML = `<table>` + r.files.map(f =>

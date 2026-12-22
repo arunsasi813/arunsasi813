@@ -3155,6 +3155,86 @@ def analysis_grids(result: dict, job: dict) -> list[dict]:
     return out
 
 
+SAVE_KINDS = {".xlsx": "xlsx", ".csv": "csv", ".txt": "txt", ".parquet": "parquet"}
+
+
+def save_rows(lf: pl.LazyFrame, path: str | Path, sheet: str = "Rows") -> dict:
+    """Rows to one file the person chose, by its extension: Parquet (numbers and dates
+    typed, IDs kept as text), Excel (one sheet — refused past 1,048,575 rows), CSV or
+    tab-separated text. Streams where it can; through a .part file, so a failed write
+    leaves nothing behind."""
+    target = Path(path)
+    fmt = SAVE_KINDS.get(target.suffix.lower())
+    if fmt is None:
+        return {"ok": False, "error": f"{target.name}: save as .xlsx, .csv, .txt or .parquet"}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    n = int(lf.select(pl.len()).collect(engine="streaming").item())
+    if fmt == "parquet":
+        write_parquet(lf, target, parquet_plan(lf, None, True))
+    elif fmt == "xlsx":
+        if n > XLSX_MAX_ROWS:
+            return {"ok": False, "error": f"{n:,} rows — more than one Excel sheet holds ({XLSX_MAX_ROWS:,}). "
+                                          "Save as CSV or Parquet instead."}
+        write_xlsx_book(target, [{"name": sheet, "lf": lf, "rows": n}], {"header": True, "autofilter": True})
+    else:
+        tmp = target.with_name(target.name + ".part")
+        try:
+            lf.sink_csv(tmp, separator="\t" if fmt == "txt" else ",")
+        except Exception:  # noqa: BLE001 — a plan the streaming sink can't take
+            lf.collect().write_csv(tmp, separator="\t" if fmt == "txt" else ",")
+        _replace(tmp, target)
+    return {"ok": True, "written": [str(target)], "rows": n}
+
+
+def analysis_frames(result: dict, spec: dict) -> list[tuple[str, pl.DataFrame]]:
+    """Each dashboard card and each summary tab as a table of its own — for Parquet,
+    where a sheet of stacked cards means nothing. Header rows make the column names (a
+    pivot's two: "AED · Sum of AMOUNT"); a column whose every value is a number is
+    stored as one; totals are kept, marked in ROW_KIND."""
+    out: list[tuple[str, pl.DataFrame]] = []
+
+    def frame(table: dict) -> pl.DataFrame | None:
+        text, nums, _f = A.table_rows(table)
+        kinds = A.kinds(table)
+        heads = [r for r, k in zip(text, kinds) if k == "head"]
+        body = [(r, n, k) for r, n, k in zip(text, nums, kinds) if k != "head"]
+        width = max([len(r) for r in text] or [0])
+        if not width:
+            return None
+        names = []
+        for j in range(width):
+            bits = []
+            for h in heads:
+                c = str(h[j]) if j < len(h) and h[j] not in (None, "") else ""
+                if c and (not bits or bits[-1] != c):
+                    bits.append(c)
+            names.append(" · ".join(bits) or f"col_{j + 1}")
+        names = dedupe(names)
+        cols: dict[str, pl.Series] = {}
+        for j, name in enumerate(names):
+            cells = [(r[j] if j < len(r) else "", n[j] if j < len(n) else None) for r, n, _k in body]
+            numeric = any(v is not None for _t, v in cells) and all(v is not None or str(t or "").strip() == ""
+                                                                    for t, v in cells)
+            cols[name] = (pl.Series(name, [v for _t, v in cells], dtype=pl.Float64) if numeric
+                          else pl.Series(name, ["" if t is None else str(t) for t, _v in cells], dtype=pl.String))
+        df = pl.DataFrame(cols)
+        if any(k != "data" for _r, _n, k in body):
+            df = df.with_columns(pl.Series("ROW_KIND", [{"grand": "total"}.get(k, k) for _r, _n, k in body]))
+        return df
+
+    for t in A.export_tables(result, spec):
+        if t["kind"] == "summary":
+            got = frame(t["table"])
+            if got is not None:
+                out.append((t["name"], got))
+            continue
+        for i, item in enumerate(t["items"], 1):
+            got = frame(item["table"])
+            if got is not None:
+                out.append((item.get("name") or f"{t['name']} {i}", got))
+    return out
+
+
 def _write_grid_csv(grid: list[dict], path: Path, out: dict) -> None:
     sep = resolve_delim(out.get("delimiter") or "comma")
     eol = out.get("line_terminator") or "\n"
@@ -3280,9 +3360,10 @@ def analyse(job: dict, scope: str = "active", on_progress=None, rows: int = 0) -
 
 
 def drill(job: dict, scope: str = "active", filters: list[dict] | None = None, limit: int = 500,
-          on_progress=None) -> dict:
+          on_progress=None, export: str | None = None) -> dict:
     """The rows behind a clicked bar, slice or pivot cell — after the dashboard's own
-    filters when asked (a card that follows them), plus the clicked path."""
+    filters when asked (a card that follows them), plus the clicked path. With `export`
+    (a .xlsx / .csv / .parquet path), every one of those rows is written there."""
     t0 = time.time()
     stage = _stage_dir() if scope == "all" else None
     try:
@@ -3295,10 +3376,15 @@ def drill(job: dict, scope: str = "active", filters: list[dict] | None = None, l
                                 for f in job.get("files") or [] if str(_norm(f)) not in prep["errors"]],
                                how="diagonal_relaxed")
                 note = f"{len(job.get('files') or [])} files"
+            if export:
+                return {**save_rows(A.detail_rows(lf, list(filters or [])), export), "elapsed": round(time.time() - t0, 2)}
             res = A.detail(lf, list(filters or []), lf.collect_schema().names(), limit)
             return {**res, "note": note, "sampled": 0, "elapsed": round(time.time() - t0, 2)}
         df, note, sampled = _analysis_frame(job, scope, on_progress)
         cols = df.columns
+        if export:
+            return {**save_rows(A.detail_rows(df.lazy(), list(filters or []), cols), export), "sampled": sampled,
+                    "elapsed": round(time.time() - t0, 2)}
         res = A.detail(df.lazy(), list(filters or []), cols, limit)
         return {**res, "note": note, "sampled": sampled, "elapsed": round(time.time() - t0, 2)}
     except (A.AnalysisError, F.FormulaError, ValueError) as exc:

@@ -1236,7 +1236,7 @@ def analyse(ws: dict, report: dict | str, scope: str = "preview", on_progress=No
 
 
 def drill(ws: dict, report: dict | str, scope: str = "preview", filters: list[dict] | None = None,
-          limit: int = 500) -> dict:
+          limit: int = 500, export: str | None = None) -> dict:
     t0 = time.time()
     ws = normalize(ws)
     stage = None
@@ -1244,7 +1244,10 @@ def drill(ws: dict, report: dict | str, scope: str = "preview", filters: list[di
         rep = _report(ws, report)
         df, notes, stage = _frame_for(ws, rep.get("table") or "", scope)
         # an overview's filters can name fields of other tables; they don't narrow this one
-        res = A.detail(df.lazy(), A.usable_filters(list(filters or []), df.columns, notes), df.columns, limit)
+        use = A.usable_filters(list(filters or []), df.columns, notes)
+        if export:
+            return {**E.save_rows(A.detail_rows(df.lazy(), use, df.columns), export), "elapsed": round(time.time() - t0, 2)}
+        res = A.detail(df.lazy(), use, df.columns, limit)
         return {**res, "notes": notes, "elapsed": round(time.time() - t0, 2)}
     except (WorkspaceError, A.AnalysisError, F.FormulaError, ValueError) as exc:
         return {"ok": False, "error": str(exc)}

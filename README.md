@@ -47,6 +47,25 @@ and tells you so in the bottom-left of the rail. No CDN, no network calls, nothi
 | `devserver.py` | The same interface in a normal browser, for development and the UI tests. |
 | `tests/` | Unit tests (`python -m pytest tests -q`) and a browser walk-through (`python tests/ui_smoke.py`). |
 
+## What's new in 2.10 — Parquet wherever a table is saved
+
+Every place ColSift saves a table now offers **Parquet** beside Excel and CSV, as a choice right
+there. Parquet files keep numbers and dates typed (IDs with leading zeros stay text), are a
+fraction of the size and reopen in seconds — here, in Power BI or in Python.
+
+| Where | Before | Now |
+|---|---|---|
+| Extract → Output tab, Convert, Combine, Compare, SQL, *Export the Browse view* | Parquet | Parquet (unchanged) |
+| **The rows behind a bar** (click a bar, slice or pivot cell) | Copy only | **Save as ▾ Excel / CSV / Parquet** — *every* row behind it, not only the 500 shown (over every file it runs in the worker) |
+| **Analytics → Export ▾** | PDF, Excel, CSV, HTML | **Every table → Parquet files** — one per card and per summary tab, column names from the headers (a pivot's two: "AED · Sum of AMOUNT"), numbers as numbers, totals marked in `ROW_KIND` |
+| **Data → Browse** | export only from *Convert & export* | **Save as ▾** on the Browse bar — this file through the view (columns, filters, sort, distinct), every row |
+| **Bulk search → Export every match** | the Output tab's format, silently | **as Excel / CSV / Parquet** beside the button (follows the Output tab until changed) |
+| **PDF → Tables**, PDF search hits | Excel by default; Parquet only by changing the type in the save dialog | **Save as Excel / CSV / Parquet** in the card |
+
+Save dialogs now start on the type chosen, and the file gets that type's extension whatever is
+typed. Excel saves past 1,048,575 rows are refused with the reason (choose CSV or Parquet) instead
+of failing partway.
+
 ## What's new in 2.9 — instant first looks; a report for every run; checks before Run
 
 **What the window does is much quicker.** Measured on the same 6M-row batch (`bench.py`), the

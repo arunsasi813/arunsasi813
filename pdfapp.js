@@ -966,7 +966,8 @@ $("#tbGo").onclick = async () => {
     $("#tbPrev").innerHTML = `<table class="hits"><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr>${rows.slice(0, 12).map(r =>
       `<tr>${cols.map((_, j) => `<td>${esc(r[j] || "")}</td>`).join("")}</tr>`).join("")}</table>`;
     const first = S.docs[0]?.name.replace(/\.pdf$/i, "") || "tables";
-    const r = await api().write_rows({columns: cols, rows, filename: `${first}_table.xlsx`, folder: outFolder(), sheet: "Table"});
+    const fmt = $("#tbFmt").value;
+    const r = await api().write_rows({columns: cols, rows, filename: `${first}_table.${fmt}`, format: fmt, folder: outFolder(), sheet: "Table"});
     if (r?.ok) say(`${rows.length.toLocaleString()} rows in ${cols.length - fixed} columns — ${r.path}`, "ok");
     else if (!r?.cancelled) say(r?.error || "Not saved.", "err");
   } catch (e){ say(`Could not read the tables: ${e.message || e}`, "err"); }
@@ -1147,7 +1148,7 @@ $("#sqOut").addEventListener("click", async e => {
 });
 $("#sqExport").onclick = async () => {
   const r = await api().write_rows({columns: ["FILE", "PAGE", "VALUE", "LINE", "PATH"], rows: S.hits.map(h => [h.file, String(h.page), h.value, h.line, h.path || ""]),
-                                    filename: "pdf_search.xlsx", folder: outFolder(), sheet: "Hits"});
+                                    filename: `pdf_search.${$("#sqExFmt").value}`, format: $("#sqExFmt").value, folder: outFolder(), sheet: "Hits"});
   if (r?.ok) say(`${S.hits.length.toLocaleString()} hits saved — ${r.path}`, "ok"); else if (!r?.cancelled) say(r?.error || "Not saved.", "err");
 };
 

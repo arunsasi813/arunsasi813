@@ -623,12 +623,18 @@ class Api:
     @guard
     @_params
     def drill(self, p: dict) -> dict:
-        """Rows behind a clicked bar, slice or pivot cell."""
+        """Rows behind a clicked bar, slice or pivot cell. With save (xlsx / csv /
+        parquet): every one of them, to a file chosen here."""
         job, scope, filters, limit = p.get("job") or {}, p.get("scope") or "active", p.get("filters") or [], \
             int(p.get("limit") or 500)
-        here = lambda: _m()[0].drill(job, scope, filters, limit)  # noqa: E731
+        export = None
+        if p.get("save"):
+            export = p.get("path") or _ask_path(self, f"{_safe_file(p.get('name') or 'rows')}.{p['save']}", p.get("folder"), p["save"])
+            if not export:
+                return {"ok": False, "cancelled": True, "error": "Not saved."}
+        here = lambda: _m()[0].drill(job, scope, filters, limit, export=export)  # noqa: E731
         if scope == "all":
-            return _heavy("drill", {"job": job, "filters": filters, "limit": limit}, here)
+            return _heavy("drill", {"job": job, "filters": filters, "limit": limit, "export": export}, here)
         with _READ:
             return here()
 
@@ -644,10 +650,10 @@ class Api:
         fmt = (p.get("format") or "pdf").lower()
         path = p.get("path") or ""
         if not path:
-            ext = {"pdf": "pdf", "xlsx": "xlsx", "csv": "csv"}[fmt]
+            ext = {"pdf": "pdf", "xlsx": "xlsx", "csv": "csv", "parquet": "parquet"}[fmt]
             d = self.save_dialog({"filename": f"{p.get('name') or 'analysis'}.{ext}", "folder": p.get("folder") or "",
                                   "types": [{"pdf": "PDF (*.pdf)", "xlsx": "Excel workbook (*.xlsx)",
-                                             "csv": "CSV files (*.csv)"}[fmt]]})
+                                             "csv": "CSV files (*.csv)", "parquet": "Parquet files (*.parquet)"}[fmt]]})
             path = d.get("path") or ""
             if not path:
                 return {"ok": False, "cancelled": True, "error": "Not saved."}
@@ -672,6 +678,13 @@ class Api:
             E.write_xlsx_book(target, grids, {"header": True, "header_style": "bold"})
             return {"ok": True, "written": [str(target)]}
         written = []
+        if fmt == "parquet":                   # a file per card and per summary tab, typed
+            used: set[str] = set()
+            for name, df in E.analysis_frames(res, spec):
+                pth = target.with_name(f"{target.stem}_{E._unique(E._safe_name(name, 60), used)}.parquet")
+                E.write_parquet(df.lazy(), pth)
+                written.append(str(pth))
+            return {"ok": True, "written": written}
         for g in grids:
             pth = target.with_name(f"{target.stem}_{E._safe_name(g['name'], 60)}.csv")
             E._write_grid_csv(g["grid"], pth, {"delimiter": "comma", "encoding": "utf-8-sig"})
@@ -824,11 +837,12 @@ class Api:
         """A small table (PDF text, search hits) to CSV / Excel / Parquet; asks where
         unless a path is given."""
         if not p.get("path"):
-            got = self.save_dialog({"filename": p.get("filename") or "table.xlsx", "folder": p.get("folder") or "",
-                                    "types": ("Excel (*.xlsx)", "CSV (*.csv)", "Parquet (*.parquet)")})
-            if not got.get("path"):
+            name = p.get("filename") or "table.xlsx"
+            fmt = (p.get("format") or Path(name).suffix.lstrip(".") or "xlsx").lower()
+            path = _ask_path(self, str(Path(name).with_suffix(f".{fmt}")), p.get("folder") or "", fmt)
+            if not path:
                 return {"ok": False, "cancelled": True}
-            p = {**p, "path": got["path"]}
+            p = {**p, "path": path}
         return _dm().write_rows(p)
 
     # -- PDF module: files in and out, a chunk at a time ------------------------
@@ -1196,9 +1210,14 @@ class Api:
     def ws_drill(self, p: dict) -> dict:
         ws, rep, scope = p.get("workspace") or {}, p.get("report") or {}, p.get("scope") or "preview"
         filters, limit = p.get("filters") or [], int(p.get("limit") or 500)
-        here = lambda: _m()[3].drill(ws, rep, scope, filters, limit)  # noqa: E731
+        export = None
+        if p.get("save"):
+            export = p.get("path") or _ask_path(self, f"{_safe_file(p.get('name') or 'rows')}.{p['save']}", p.get("folder"), p["save"])
+            if not export:
+                return {"ok": False, "cancelled": True, "error": "Not saved."}
+        here = lambda: _m()[3].drill(ws, rep, scope, filters, limit, export=export)  # noqa: E731
         if scope == "all":
-            return _heavy("ws_drill", {"workspace": ws, "report": rep, "filters": filters, "limit": limit}, here)
+            return _heavy("ws_drill", {"workspace": ws, "report": rep, "filters": filters, "limit": limit, "export": export}, here)
         with _READ:
             return here()
 
@@ -1220,6 +1239,30 @@ class Api:
         W = _m()[3]
         return _background("workspace", lambda: _heavy("run_setup", {"setup": ws}, lambda: W.run_setup(
             ws, on_progress=lambda x: _js("onProgress", x), cancel=_CANCEL)))
+
+
+_SAVE_TYPES = {"xlsx": "Excel workbook (*.xlsx)", "csv": "CSV (*.csv)", "txt": "Tab-separated text (*.txt)",
+               "parquet": "Parquet (*.parquet)"}
+
+
+def _save_types(first: str, *also: str) -> tuple:
+    """The save dialog's file types, the chosen one first (Windows starts with that one)."""
+    order = [first] + [k for k in (also or tuple(_SAVE_TYPES)) if k != first]
+    return tuple(_SAVE_TYPES[k] for k in order if k in _SAVE_TYPES)
+
+
+def _safe_file(name: str) -> str:
+    import re
+    return re.sub(r'[\\/:*?"<>|]+', "_", str(name)).strip(" .")[:120] or "rows"
+
+
+def _ask_path(api, filename: str, folder: str, fmt: str) -> str:
+    """Where to save, asked once; the extension follows the chosen format."""
+    got = api.save_dialog({"filename": filename, "folder": folder or "", "types": _save_types(fmt)})
+    path = got.get("path") or ""
+    if path and Path(path).suffix.lower() != f".{fmt}":
+        path = str(Path(path).with_suffix(f".{fmt}"))
+    return path
 
 
 def _locked(path: Path) -> bool:

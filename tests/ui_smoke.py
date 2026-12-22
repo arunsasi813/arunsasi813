@@ -492,6 +492,10 @@ def parquet_and_lookup(ui: UI, d: dict) -> None:
     ui.js("S.output.format = 'xlsx'")
     ui.then("Exported 2 matching rows", lambda: page.click("#findExport"))
     assert (out / "extract_matches.xlsx").exists()
+    page.select_option("#findFmt", "parquet")
+    ui.then("Exported 2 matching rows", lambda: page.click("#findExport"))
+    pq = list(out.glob("extract_matches*.parquet"))
+    assert pq and pl.read_parquet(pq[0]).height == 2, pq
     ui.shot("find_export")
 
 
@@ -619,6 +623,25 @@ def dashboard_basics(ui: UI, d: dict) -> None:
     assert ui.js("AT().analysis.items.length") == 5
     WS_sample = ui.js("setupPayload().sample_rows")
     assert WS_sample == 10, WS_sample
+    # the rows behind a bar — every one, not just those shown — and the dashboard's tables, as Parquet
+    import polars as pl
+    saved = Path(os.environ["COLSIFT_SAVED"])
+    # (once the dashboard has worked itself out again over every file — it starts 450 ms after a change)
+    page.wait_for_timeout(900)
+    page.wait_for_function("!S.anBusy", timeout=60000)
+    ui.js("openDrill([{column: 'TAX_CODE', values: ['YQ']}], 'YQ rows')")
+    page.wait_for_function("document.querySelector('#drillInfo').textContent.includes('9 rows')")
+    page.click("#drillSaveBtn")
+    page.click("#drillSaveMenu [data-save=parquet]")
+    page.wait_for_selector("#drillInfo:has-text('Saved')")
+    got = pl.read_parquet(saved / "YQ rows.parquet")
+    assert got.height == 9 and set(got["TAX_CODE"]) == {"YQ"} and got.schema["AMOUNT"] == pl.Float64, got
+    page.click("#drillClose")
+    page.click("#anExportBtn")
+    ui.then("Exported", lambda: page.click("#anExportMenu [data-exp='parquet:both']"))
+    tables = sorted(saved.glob("*_analysis_*.parquet"))
+    assert len(tables) >= 3, tables
+    assert any(pl.Float64 in pl.read_parquet(t).schema.values() for t in tables), "numbers stored as numbers"
 
 
 def formula_helper(ui: UI, d: dict) -> None:
@@ -788,6 +811,13 @@ def data_module(ui: UI, d: dict) -> None:
     # the same view counted over the ticked files: the CSVs have no TAX_CODE = YR rows? they do: 9 + 9
     ui.then("This view leaves", lambda: page.click("#dmCount"))
     assert "This view leaves 118 rows" in ui.msg(), ui.msg()
+    # Save as → Parquet, right from Browse: this file through the view, every row
+    out_b = d["out"] / "dm_browse"
+    ui.js(f"S.output.folder = {json.dumps(str(out_b))}")
+    page.click("#dmSaveBtn")
+    ui.then("Saved", lambda: page.click("#dmSaveMenu [data-save=parquet]"))
+    view = pl.read_parquet(next(out_b.glob("*_view.parquet")))
+    assert view.columns == ["DOC_NO", "AMOUNT"] and view.schema["AMOUNT"] == pl.Float64 and view["DOC_NO"][0] == "P298", view
     # combine every ticked file into one Parquet file, then export the view to Excel
     out = d["out"] / "dm"
     ui.tab("conv")
@@ -1024,6 +1054,13 @@ def pdf_module(ui: UI, d: dict) -> None:
     rows = list(openpyxl.load_workbook(table).active.iter_rows(values_only=True))
     assert rows[0][:5] == ("FILE", "PAGE", "COL_1", "COL_2", "COL_3")
     assert ("statement.pdf", "2", "2026-01-01", "1761000000", "100.00") in [r[:5] for r in rows], rows[:6]
+    fr.locator("#tbFmt").select_option("parquet")
+    fr.locator("#status").evaluate("e => e.textContent = ''")
+    fr.locator("#tbGo").click()
+    fr.locator("#status.ok:has-text('rows in')").wait_for(timeout=30000)
+    import polars as pl
+    ptab = Path(fr.locator("#status").inner_text().split(" — ")[-1])
+    assert ptab.suffix == ".parquet" and pl.read_parquet(ptab).columns[:3] == ["FILE", "PAGE", "COL_1"], ptab
     # search inside the PDFs ticked in the folders
     fr.locator(".tab[data-v=search]").click()
     for name in ("annex.pdf", "statement.pdf"):
