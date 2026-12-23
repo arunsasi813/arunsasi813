@@ -76,8 +76,40 @@ footer{display:flex;align-items:center;gap:8px;padding:7px 12px;background:var(-
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:5px 0}
 .row label.lbl{min-width:70px}
 /* editor */
-.edwrap{display:grid;grid-template-columns:1fr 240px;gap:12px;height:100%}
-.stage{overflow:auto;background:#d9dddb;border-radius:4px;padding:16px;position:relative;min-height:0}
+#v-edit{padding:0;overflow:hidden}
+#v-edit.on{display:flex;flex-direction:column}
+.edtools{gap:4px 5px;flex:none}
+.edtools .g{display:flex;gap:3px;align-items:center;padding-right:8px;border-right:1px solid var(--line)}
+.edtools .g:last-child{border:0}
+.edtools .btn.sm{padding:4px 8px}
+#v-edit.none .edtools,#v-edit.none .edbar{opacity:.45;pointer-events:none}
+.edbar{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex:none}
+.edbar .sep{flex:1}
+.edwrap{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:12px;flex:1;min-height:0;padding:10px 12px}
+.edleft{display:flex;flex-direction:column;min-height:0;min-width:0}
+.stage{flex:1}
+.stage.drawing .layer{cursor:crosshair}
+.ink{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.ink path{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.ink path.hit{stroke:transparent;pointer-events:stroke;cursor:move}
+.ink.sel path.hit{stroke:rgba(13,110,102,.18)}
+.ink circle{fill:var(--teal);stroke:#fff;stroke-width:2;pointer-events:all;cursor:crosshair}
+.stage.drawing .ov,.stage.drawing .ink path.hit{cursor:crosshair}
+.run{position:absolute;transform-origin:0 100%;outline:1px dashed rgba(13,110,102,.55);background:rgba(13,110,102,.05);cursor:text}
+.run:hover{background:rgba(13,110,102,.18);outline-style:solid}
+.cov{position:absolute;transform-origin:0 100%;pointer-events:none}
+.ov .ln{position:absolute;left:0;right:0;display:block}
+.ov.note{border:1px solid rgba(0,0,0,.4);border-radius:3px;text-align:center;overflow:hidden;font-weight:700}
+.cropv{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.cropv i{position:absolute;box-shadow:0 0 0 9999px rgba(14,20,24,.45);outline:1px dashed var(--teal)}
+.sw{width:17px;height:17px;border-radius:50%;border:1px solid var(--line);padding:0;cursor:pointer}
+.li.on{background:var(--teal-soft)}
+.th .ed{position:absolute;right:10px;bottom:30px;opacity:0;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.th:hover .ed,.th.sel .ed,.th .ed:focus-visible{opacity:1}
+.stamps{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:8px 0}
+.stamps button{border:2px solid;border-radius:5px;background:#fff;font-weight:700;padding:7px 4px;cursor:pointer;font-size:12px}
+.stamps button:hover{background:#f4f6f5}
+.stage{overflow:auto;background:#d9dddb;border-radius:4px;padding:16px;position:relative;min-height:0;min-width:0}
 .pagebox{position:relative;margin:0 auto;box-shadow:0 2px 10px rgba(0,0,0,.2);background:#fff}
 .pagebox canvas{display:block}
 .layer{position:absolute;inset:0}
@@ -127,7 +159,7 @@ mark{background:#fff1a8;padding:0 1px}
   <main>
     <nav class="tabs" id="tabs">
       <button class="tab on" data-v="pages">▦ Pages</button>
-      <button class="tab" data-v="edit">✎ Edit page</button>
+      <button class="tab" data-v="edit" title="Add or change text, highlight, draw, sign, stamp, white-out, redact, crop">✎ Edit page</button>
       <button class="tab" data-v="tools">⚙ Stamp &amp; protect</button>
       <button class="tab" data-v="convert">⇄ Convert</button>
       <button class="tab" data-v="search">⌕ Search PDFs</button>
@@ -136,6 +168,8 @@ mark{background:#fff1a8;padding:0 1px}
 
     <!-- PAGES -->
     <div class="toolbar" id="tbPages">
+      <button class="btn sm pri" data-a="edit" title="Add or change text, highlight, draw, sign, stamp, white-out, redact, crop — on the selected page, else the first">✎ Edit page</button>
+      <span class="sep"></span>
       <button class="btn sm" data-a="all" title="Select every page (Ctrl+A)">Select all</button>
       <button class="btn sm" data-a="none">None</button>
       <span class="sep"></span>
@@ -153,6 +187,7 @@ mark{background:#fff1a8;padding:0 1px}
       <button class="btn sm" data-a="split" title="Cut the document into several PDFs">✂ Split…</button>
       <span class="sep"></span>
       <button class="btn sm ghost" data-a="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
+      <button class="btn sm ghost" data-a="redo" title="Redo (Ctrl+Y)">↷ Redo</button>
       <span id="selInfo" style="margin-left:auto;color:var(--muted);font-size:11.5px"></span>
     </div>
     <section class="view on" id="v-pages">
@@ -161,25 +196,43 @@ mark{background:#fff1a8;padding:0 1px}
 
     <!-- EDIT -->
     <section class="view" id="v-edit">
+      <div class="toolbar edtools" id="edTools" role="toolbar" aria-label="Edit tools">
+        <span class="g"><button class="btn sm on" data-t="select" title="Select, move and resize what was added (Esc)">➤ Select</button></span>
+        <span class="g"><button class="btn sm" data-t="edittext" title="Change words that are already on the page: click a line, type">✎ Edit text</button>
+          <button class="btn sm" data-t="text" title="New text: click on the page where it goes">Ａ Add text</button>
+          <button class="btn sm" data-t="date" title="Today's date as text">📅 Date</button>
+          <button class="btn sm" data-t="check" title="A tick mark">✓ Tick</button>
+          <button class="btn sm" data-t="cross" title="A cross mark">✗ Cross</button></span>
+        <span class="g"><button class="btn sm" data-t="highlight" title="Drag over the words to highlight">▬ Highlight</button>
+          <button class="btn sm" data-t="underline" title="Drag over the words to underline"><u>U</u> Underline</button>
+          <button class="btn sm" data-t="strike" title="Drag over the words to strike through"><s>S</s> Strike</button></span>
+        <span class="g"><button class="btn sm" data-t="pen" title="Draw freehand">✏ Pen</button>
+          <button class="btn sm" data-t="line" title="Drag a line (Shift: straight)">╱ Line</button>
+          <button class="btn sm" data-t="arrow" title="Drag an arrow (Shift: straight)">➚ Arrow</button>
+          <button class="btn sm" data-t="box" title="Drag a rectangle">▢ Box</button>
+          <button class="btn sm" data-t="ellipse" title="Drag an ellipse">◯ Ellipse</button></span>
+        <span class="g"><button class="btn sm" data-t="image" title="A PNG or JPEG image">🖼 Image</button>
+          <button class="btn sm" data-t="sig" title="Draw your signature">✍ Signature</button>
+          <button class="btn sm" data-t="stamp" title="APPROVED, PAID, DRAFT… or your own words, in a frame">◫ Stamp</button>
+          <button class="btn sm" data-t="note" title="A comment a PDF reader opens from its icon">🗨 Note</button></span>
+        <span class="g"><button class="btn sm" data-t="cover" title="Drag a white box over something — it hides it on the page (the text underneath stays in the file)">■ White-out</button>
+          <button class="btn sm" data-t="redact" title="Drag over what must go: on save the page becomes a picture with this painted black — the text under it is removed from the file">▇ Redact</button>
+          <button class="btn sm" data-t="crop" title="Drag over the part of the page to keep">⌗ Crop</button></span>
+        <span class="g"><button class="btn sm ghost" data-e="undo" title="Undo (Ctrl+Z)">↶ Undo</button><button class="btn sm ghost" data-e="redo" title="Redo (Ctrl+Y)">↷ Redo</button>
+          <button class="btn sm ghost" data-e="rotl" title="Rotate this page left">⟲</button><button class="btn sm ghost" data-e="rotr" title="Rotate this page right">⟳</button></span>
+      </div>
       <div class="edwrap">
-        <div class="stage" id="stage"><div class="empty"><h3>Pick a page</h3>Double-click a page on the Pages tab, or use the arrows.</div></div>
+        <div class="edleft">
+          <div class="edbar" id="edBar">
+            <button class="btn sm" id="edPrev" title="Page Up">‹ Previous page</button><span id="edInfo" style="font-size:11.5px;color:var(--muted)"></span><button class="btn sm" id="edNext" title="Page Down">Next page ›</button>
+            <span class="sep"></span>
+            <button class="btn sm" data-z="out" title="Smaller">−</button><span id="edZoom" style="font-size:11.5px;color:var(--muted);min-width:38px;text-align:center"></span><button class="btn sm" data-z="in" title="Larger">＋</button>
+            <button class="btn sm" data-z="fit">Fit width</button><button class="btn sm" data-z="page">Whole page</button>
+          </div>
+          <div class="stage" id="stage"></div>
+        </div>
         <div class="props">
-          <div class="f" style="justify-content:space-between;margin-bottom:8px">
-            <button class="btn sm" id="edPrev">‹ Prev</button><span id="edInfo" style="font-size:11.5px;color:var(--muted)"></span><button class="btn sm" id="edNext">Next ›</button>
-          </div>
-          <h4>Add</h4>
-          <div class="tools" id="edTools">
-            <button class="btn sm" data-t="text" title="Click on the page where the text goes">Ａ Text</button>
-            <button class="btn sm" data-t="highlight" title="Drag over what to highlight">▬ Highlight</button>
-            <button class="btn sm" data-t="cover" title="Drag a white box over something — it hides it on the page (the text underneath stays in the file)">■ White-out</button>
-            <button class="btn sm" data-t="redact" title="Drag over what must go: on save the page becomes a picture with this painted black — the text under it is removed from the file">▇ Redact</button>
-            <button class="btn sm" data-t="box" title="Drag a rectangle">▢ Box</button>
-            <button class="btn sm" data-t="image" title="A PNG or JPEG image">🖼 Image</button>
-            <button class="btn sm" data-t="sig" title="Draw your signature">✍ Signature</button>
-            <button class="btn sm" data-t="date" title="Today's date as text">📅 Date</button>
-            <button class="btn sm" data-t="check" title="A tick mark">✓ Tick</button>
-          </div>
-          <div id="ovProps"><p class="hint">Pick a tool, then click or drag on the page. Click something you added to change, move (drag) or resize it (corner). It is written into the PDF when you save.</p></div>
+          <div id="ovProps"></div>
           <h4 style="margin-top:12px">On this page</h4>
           <div id="ovList" class="hint">Nothing added.</div>
         </div>
@@ -322,6 +375,12 @@ mark{background:#fff1a8;padding:0 1px}
   <div class="f" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-close>Cancel</button><button class="btn pri" id="spGo">Choose a folder and split</button></div>
 </div></div>
 <!-- signature -->
+<div class="modal" id="stampDlg"><div class="box"><h3>Stamp</h3>
+  <label class="f" style="font-size:12px"><input type="checkbox" id="stDate"> with today's date under it</label>
+  <div class="stamps"><button data-stamp="APPROVED" data-color="#1e7d46" style="color:#1e7d46">APPROVED</button><button data-stamp="PAID" data-color="#1e7d46" style="color:#1e7d46">PAID</button><button data-stamp="CHECKED" data-color="#1e7d46" style="color:#1e7d46">CHECKED</button><button data-stamp="RECEIVED" data-color="#1a4fa3" style="color:#1a4fa3">RECEIVED</button><button data-stamp="COPY" data-color="#1a4fa3" style="color:#1a4fa3">COPY</button><button data-stamp="DRAFT" data-color="#5d6b70" style="color:#5d6b70">DRAFT</button><button data-stamp="REJECTED" data-color="#b3261e" style="color:#b3261e">REJECTED</button><button data-stamp="CONFIDENTIAL" data-color="#b3261e" style="color:#b3261e">CONFIDENTIAL</button><button data-stamp="URGENT" data-color="#b3261e" style="color:#b3261e">URGENT</button></div>
+  <div class="f"><input type="text" id="stText" placeholder="Your own words" style="flex:1"><input type="color" id="stColor" value="#1a4fa3" title="Colour"><button class="btn pri" data-stamp="">Place it</button></div>
+  <div class="f" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>Cancel</button></div>
+</div></div>
 <div class="modal" id="sigDlg"><div class="box">
   <h3>Draw your signature</h3>
   <canvas id="sigPad" width="520" height="180"></canvas>

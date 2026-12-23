@@ -21,7 +21,8 @@ PROFILES = {
     "fast":     {"XLSX_THREADS": 4, "TEXT_INFLIGHT": 3, "CMP_BUCKET_CELLS": 3_600_000, "DEDUPE_BUCKET_ROWS": 1_000_000, "XLSX_CHUNK_CELLS": 2_400_000},
 }
 LABELS = {"auto": "Automatic", "low": "Low memory", "balanced": "Balanced", "fast": "Fast"}
-DEFAULTS = {"performance": "auto", "threads": 0, "memory_guard": True, "cache_gb": 10.0, "autosave": True}
+DEFAULTS = {"performance": "auto", "threads": 0, "memory_guard": True, "cache_gb": 10.0, "autosave": True,
+            "confirm_close": "unsaved"}            # ask before closing: always | unsaved | never
 GIB = 1024 ** 3
 
 
@@ -48,6 +49,8 @@ def clean(s: dict) -> dict:
         out["threads"] = 0
     out["memory_guard"] = s.get("memory_guard", True) is not False
     out["autosave"] = s.get("autosave", True) is not False
+    ask = str(s.get("confirm_close") or "unsaved")
+    out["confirm_close"] = ask if ask in ("always", "unsaved", "never") else "unsaved"
     try:
         out["cache_gb"] = max(0.5, min(float(s.get("cache_gb") or DEFAULTS["cache_gb"]), 1000.0))
     except (TypeError, ValueError):

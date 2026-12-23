@@ -32,7 +32,8 @@ const human = n => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max
 
 /* ---------------- state ---------------- */
 const S = {docs: [], pages: [], sel: new Set(), last: null, hist: [], edit: null, tool: null, ovSel: null, extraFolders: [],
-           folderFiles: [], folderTick: new Set(), hits: [], stop: false, busy: false};
+           folderFiles: [], folderTick: new Set(), hits: [], stop: false, busy: false,
+           redo: [], changed: false, once: null};
 
 function say(msg, kind = ""){
   const el = $("#status"); el.textContent = msg; el.className = kind;
@@ -106,7 +107,7 @@ async function openBytes(f, path = ""){
   }
   const doc = {id: uid(), name: f.name, path, bytes: f.bytes, js, n: js.numPages, password, lib: null};
   S.docs.push(doc);
-  snapshot();
+  snapshot(true);
   for (let i = 0; i < doc.n; i++) S.pages.push({id: uid(), doc: doc.id, index: i, rot: 0, ov: []});
   return doc.n;
 }
@@ -136,7 +137,7 @@ $("#openBtn").onclick = async () => {
 };
 $("#clearBtn").onclick = () => {
   if (S.pages.length && !confirm("Close every document? Pages and additions on the board are dropped.")) return;
-  S.docs.forEach(d => d.js?.destroy?.()); S.docs = []; S.pages = []; S.sel.clear(); S.hist = [];
+  S.docs.forEach(d => d.js?.destroy?.()); S.docs = []; S.pages = []; S.sel.clear(); S.hist = []; S.redo = []; S.changed = false; S.edit = null; IMG.clear();
   drawDocs(); drawGrid(); show("pages");
 };
 
@@ -189,12 +190,16 @@ async function renderThumb(pg, canvas){
   const vp = page.getViewport({scale: W / vp0.width, rotation});
   canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
   await page.render({canvas, canvasContext: canvas.getContext("2d"), viewport: vp}).promise;
+  if (pg.crop){                                 // what a crop hides, shaded
+    const [ax, ay] = vp.convertToViewportPoint(pg.crop[0], pg.crop[1]), [bx, by] = vp.convertToViewportPoint(pg.crop[2], pg.crop[3]), c = canvas.getContext("2d");
+    c.fillStyle = "rgba(14,20,24,.45)"; c.beginPath(); c.rect(0, 0, canvas.width, canvas.height); c.rect(Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)); c.fill("evenodd");
+  }
 }
 function drawGrid(){
   const g = $("#grid");
   if (!S.pages.length){
     g.innerHTML = `<div class="empty" style="grid-column:1/-1"><h3>No pages yet</h3>Open PDFs (button on the left, or click one in your folders) — their pages land here.
-      Then drag to reorder, select and rotate or delete, double-click a page to add text, a signature or a white-out, and <b>Save PDF</b>.</div>`;
+      Then drag to reorder, select and rotate or delete, press <b>✎ Edit page</b> to add or change text, highlight, draw, sign, stamp or redact, and <b>Save PDF</b>.</div>`;
     selInfo(); return;
   }
   g.innerHTML = S.pages.map((p, i) => {
@@ -202,7 +207,7 @@ function drawGrid(){
     return `<div class="th ${S.sel.has(p.id) ? "sel" : ""}" draggable="true" data-id="${p.id}">
       ${p.ov.length ? `<span class="badge" title="Things added on this page">✎ ${p.ov.length}</span>` : ""}
       ${p.ocr ? `<span class="badge ocr" title="Read with OCR: Save PDF adds its words as a searchable text layer">OCR</span>` : ""}
-      <canvas></canvas>
+      <canvas></canvas><button class="btn sm ed" data-edit="${p.id}" title="Add text, change words, highlight, draw, sign, redact… (or double-click the page)">✎ Edit</button>
       <div class="cap"><span title="${esc(d ? d.name : "blank page")}">${esc(p.blank ? "blank page" : `${d?.name || "?"} · p${p.index + 1}`)}</span><span>${i + 1}${p.rot ? ` · ${p.rot}°` : ""}</span></div></div>`;
   }).join("");
   thumbObs?.disconnect();
@@ -219,6 +224,7 @@ function selInfo(){
   $("#selInfo").textContent = S.pages.length ? `${S.pages.length} page${S.pages.length === 1 ? "" : "s"}${S.sel.size ? ` · ${S.sel.size} selected` : ""}` : "";
 }
 $("#grid").addEventListener("click", e => {
+  const ed = e.target.closest("[data-edit]"); if (ed){ openEditor(ed.dataset.edit); return; }
   const th = e.target.closest(".th"); if (!th) return;
   const id = th.dataset.id, ids = S.pages.map(p => p.id);
   if (e.shiftKey && S.last){
@@ -259,9 +265,16 @@ $("#grid").addEventListener("drop", e => {
 $("#grid").addEventListener("dragend", () => { drag = null; $$("#grid .th").forEach(x => x.classList.remove("drop-before", "drop-after")); });
 
 /* ---------------- page actions ---------------- */
-function snapshot(){
-  S.hist.push(JSON.stringify(S.pages));
+/* the board as it was, before a change: for Undo. Opening a file is not a change to save. */
+function snapshot(opening){
+  S.hist.push(JSON.stringify(S.pages)); S.redo = []; S.once = null;
   if (S.hist.length > 60) S.hist.shift();
+  if (!opening) S.changed = true;
+}
+/* typing, dragging a colour, nudging with the arrows: one step back, not one a key */
+function snapOnce(what){
+  if (S.once?.what !== what || Date.now() - S.once.at > 1500) snapshot();
+  S.once = {what, at: Date.now()};
 }
 const selected = () => S.pages.filter(p => S.sel.has(p.id));
 function act(a){
@@ -269,7 +282,13 @@ function act(a){
   if (["rotl", "rotr", "dup", "del", "first", "last", "extract"].includes(a) && !sel.length){ say("Select some pages first (click, Ctrl-click, Shift-click).", "err"); return; }
   if (a === "all"){ S.pages.forEach(p => S.sel.add(p.id)); drawGrid(); return; }
   if (a === "none"){ S.sel.clear(); drawGrid(); return; }
-  if (a === "undo"){ const h = S.hist.pop(); if (!h){ say("Nothing to undo."); return; } S.pages = JSON.parse(h); S.sel.clear(); drawGrid(); if (S.edit) drawEditor(); return; }
+  if (a === "undo" || a === "redo"){
+    const [from, to] = a === "undo" ? [S.hist, S.redo] : [S.redo, S.hist], h = from.pop();
+    if (!h){ say(`Nothing to ${a}.`); return; }
+    to.push(JSON.stringify(S.pages)); S.pages = JSON.parse(h).filter(p => p.blank || docOf(p.doc)); S.once = null; S.changed = true;
+    S.sel.clear(); drawGrid(); if (S.edit){ if (!selOv()) S.ovSel = null; drawEditor(); } return;
+  }
+  if (a === "edit"){ const p = sel[0] || S.pages[0]; if (p) openEditor(p.id); else { say("Open a PDF first.", "err"); show("edit"); } return; }
   if (a === "extract"){ saveDoc(sel, "extract"); return; }
   if (a === "split"){ if (!S.pages.length){ say("Open a PDF first.", "err"); return; } $("#splitDlg").classList.add("on"); return; }
   snapshot();
@@ -299,10 +318,10 @@ function pageSize(p){ if (p.blank) return [p.blank.w, p.blank.h]; return sizeCac
 $("#tbPages").addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (b) act(b.dataset.a); });
 document.addEventListener("keydown", e => {
   if (e.target.closest("input, textarea, [contenteditable=true]")) return;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z"){ e.preventDefault(); act("undo"); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z"){ e.preventDefault(); act(e.shiftKey ? "redo" : "undo"); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y"){ e.preventDefault(); act("redo"); }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && cur() === "pages"){ e.preventDefault(); act("all"); }
   else if (e.key === "Delete" && cur() === "pages") act("del");
-  else if (e.key === "Delete" && cur() === "edit" && S.ovSel){ delOverlay(S.ovSel); }
 });
 
 /* ---------------- views ---------------- */
@@ -311,247 +330,566 @@ function show(v){
   $$(".tab").forEach(t => t.classList.toggle("on", t.dataset.v === v));
   $$(".view").forEach(x => x.classList.toggle("on", x.id === `v-${v}`));
   $("#tbPages").style.display = v === "pages" ? "" : "none";
-  if (v === "edit"){ if (!S.edit && S.pages.length) openEditor((selected()[0] || S.pages[0]).id); else drawEditor(); }
+  if (v === "edit"){
+    // the page chosen on the Pages tab, else the one edited last, else the first
+    if (!edPage()) S.edit = (selected()[0] || S.pages[0])?.id || null;
+    drawEditor();
+  } else { if (S.tool) setTool(null); if (v === "pages") drawGrid(); }
   if (v === "tools") drawForm();
 }
-$("#tabs").addEventListener("click", e => { const t = e.target.closest(".tab"); if (t) show(t.dataset.v); });
+$("#tabs").addEventListener("click", e => { const t = e.target.closest(".tab"); if (!t) return;
+  if (t.dataset.v === "edit" && cur() === "pages" && selected().length === 1){ S.edit = selected()[0].id; S.ovSel = null; }
+  show(t.dataset.v); });
 $$(".modal [data-close]").forEach(b => b.onclick = () => b.closest(".modal").classList.remove("on"));
 
-/* ---------------- the page editor ---------------- */
-const ED = {scale: 1.4, vp: null, rot: 0, page: null};
+/* ---------------- the page editor ----------------
+   What is added to a page is kept beside it (pg.ov) in PDF space and written when the
+   PDF is saved: until then everything can be moved, changed, undone. A box-like thing has
+   an anchor (its bottom-left corner as seen), a size in points and the angle the page
+   showed at (theta), so a page rotated later carries it along; pen, line and arrow are
+   points. */
+const ED = {scale: 1.4, vp: null, rot: 0, zoom: 0, tok: 0, canvas: null, dpr: 1, runs: null};
+const NAMES = {text: "Text", highlight: "Highlight", underline: "Underline", strike: "Strike-through", cover: "White-out", redact: "Redaction", box: "Box",
+               ellipse: "Ellipse", line: "Line", arrow: "Arrow", pen: "Drawing", image: "Image", note: "Note"};
+const INK = new Set(["line", "arrow", "pen"]);                 // made of points
+const MARK = new Set(["highlight", "underline", "strike"]);    // follow the text under them
+/* how the next one of each kind starts out: what was chosen last */
+const DEF = {text: {size: 12, color: "#000000", font: "helv", bold: false, italic: false}, highlight: {color: "#ffe14d", opacity: 0.4},
+             underline: {color: "#c0392b", width: 1.5}, strike: {color: "#c0392b", width: 1.5}, cover: {color: "#ffffff"}, redact: {},
+             box: {color: "#9c2f2f", width: 1.5}, ellipse: {color: "#9c2f2f", width: 1.5}, line: {color: "#1a4fa3", width: 2},
+             arrow: {color: "#1a4fa3", width: 2}, pen: {color: "#1a4fa3", width: 2}, note: {color: "#ffd54a"}, image: {}};
+const HOW = {text: "Click where the text goes.", edittext: "Click the words to change. Each line of text on the page has a dotted frame.",
+             date: "Click where today's date goes.", check: "Click where the tick goes.", cross: "Click where the cross goes.", note: "Click where the note goes.",
+             highlight: "Drag over the words.", underline: "Drag over the words.", strike: "Drag over the words.", cover: "Drag over what to hide.",
+             redact: "Drag over what must be removed.", box: "Drag a rectangle.", ellipse: "Drag an ellipse.", line: "Drag a line (Shift: straight).",
+             arrow: "Drag an arrow towards its point (Shift: straight).", pen: "Draw with the mouse or a pen.", crop: "Drag over the part of the page to keep."};
+const FONTS = {helv: ["Helvetica, Arial, sans-serif", "Helvetica"], times: ["'Times New Roman', Times, serif", "TimesRoman"], cour: ["'Courier New', Courier, monospace", "Courier"]};
+const IMG = new Map();                  // pictures by key: the undo history keeps the key, not the picture
+const edPage = () => S.pages.find(p => p.id === S.edit);
+const selOv = () => edPage()?.ov.find(x => x.id === S.ovSel);
 async function openEditor(id){ S.edit = id; S.ovSel = null; show("edit"); }
+function gotoPage(step){
+  const i = S.pages.findIndex(p => p.id === S.edit), t = S.pages[i + step];
+  if (i >= 0 && t){ S.edit = t.id; S.ovSel = null; drawEditor(); }
+}
 async function drawEditor(){
-  const pg = S.pages.find(p => p.id === S.edit);
-  const stage = $("#stage");
-  if (!pg){ stage.innerHTML = `<div class="empty"><h3>Pick a page</h3>Double-click a page on the Pages tab.</div>`; return; }
+  const pg = edPage(), stage = $("#stage"), tok = ++ED.tok;
+  $("#v-edit").classList.toggle("none", !pg);
+  if (!pg){
+    ED.vp = null; $("#edInfo").textContent = ""; $("#ovList").textContent = "Nothing added."; drawProps();
+    stage.innerHTML = `<div class="empty"><h3>Open a PDF to edit it</h3>Add or change text, highlight, draw, sign, stamp, white-out, redact, crop.
+      <div style="margin-top:12px"><button class="btn pri" id="edOpen">Open a PDF…</button></div></div>`;
+    $("#edOpen").onclick = async () => { await $("#openBtn").onclick(); if (S.pages.length) openEditor(S.pages[0].id); };
+    return;
+  }
   const i = S.pages.indexOf(pg);
-  $("#edInfo").textContent = `page ${i + 1} of ${S.pages.length}`;
-  const avail = Math.max(300, stage.clientWidth - 40);
-  let vp, canvas = document.createElement("canvas");
+  $("#edInfo").textContent = `Page ${i + 1} of ${S.pages.length}`;
+  $("#edPrev").disabled = i === 0; $("#edNext").disabled = i === S.pages.length - 1;
+  const avail = Math.max(300, stage.clientWidth - 40), canvas = document.createElement("canvas");
+  const fit = (w, h) => ED.zoom === "page" ? Math.min(avail / w, Math.max(200, stage.clientHeight - 34) / h) : ED.zoom || Math.min(1.6, avail / w);
+  let vp, rot;
+  const size = () => { ED.dpr = Math.min(2, window.devicePixelRatio || 1, 6000 / Math.max(vp.width, vp.height));
+    canvas.width = Math.floor(vp.width * ED.dpr); canvas.height = Math.floor(vp.height * ED.dpr);
+    canvas.style.width = `${vp.width}px`; canvas.style.height = `${vp.height}px`; };
   if (pg.blank){
-    const rot = pg.rot % 360, w = rot % 180 ? pg.blank.h : pg.blank.w;
-    vp = blankViewport(pg.blank.w, pg.blank.h, rot, Math.min(1.6, avail / w));
-    canvas.width = vp.width; canvas.height = vp.height; const c = canvas.getContext("2d"); c.fillStyle = "#fff"; c.fillRect(0, 0, vp.width, vp.height);
-    ED.rot = rot;
+    rot = pg.rot % 360;
+    vp = blankViewport(pg.blank.w, pg.blank.h, rot, fit(...(rot % 180 ? [pg.blank.h, pg.blank.w] : [pg.blank.w, pg.blank.h]))); size();
+    const c = canvas.getContext("2d"); c.fillStyle = "#fff"; c.fillRect(0, 0, canvas.width, canvas.height);
   } else {
-    const d = docOf(pg.doc), page = await d.js.getPage(pg.index + 1);
-    const rotation = (page.rotate + pg.rot) % 360;
-    const v1 = page.getViewport({scale: 1, rotation});
-    const scale = Math.min(1.6, avail / v1.width);
-    vp = page.getViewport({scale, rotation});
-    canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
-    await page.render({canvas, canvasContext: canvas.getContext("2d"), viewport: vp}).promise;
-    ED.rot = rotation;
+    const page = await docOf(pg.doc).js.getPage(pg.index + 1);
+    rot = (page.rotate + pg.rot) % 360;
+    const v1 = page.getViewport({scale: 1, rotation: rot});
+    vp = page.getViewport({scale: fit(v1.width, v1.height), rotation: rot}); size();
+    await page.render({canvas, canvasContext: canvas.getContext("2d"), viewport: page.getViewport({scale: vp.scale * ED.dpr, rotation: rot})}).promise;
     const v0 = page.getViewport({scale: 1, rotation: 0}); sizeCache.set(`${pg.doc}:${pg.index}`, [v0.width, v0.height]);
   }
-  ED.vp = vp; ED.scale = vp.scale;
+  if (tok !== ED.tok) return;           // another page was asked for meanwhile
+  Object.assign(ED, {vp, scale: vp.scale, rot, canvas});
+  $("#edZoom").textContent = `${Math.round(vp.scale * 100)}%`;
   stage.innerHTML = "";
   const box = document.createElement("div"); box.className = "pagebox"; box.style.width = `${vp.width}px`; box.style.height = `${vp.height}px`;
   const layer = document.createElement("div"); layer.className = "layer"; layer.id = "layer";
   box.append(canvas, layer); stage.append(box);
   drawOverlays();
+  if (S.tool === "edittext") await showRuns();
 }
 /* a viewport for a blank page, with pdf.js's conversions */
 function blankViewport(w, h, rot, scale){
   const m = {0: [1, 0, 0, -1, 0, h], 90: [0, 1, 1, 0, 0, 0], 180: [-1, 0, 0, 1, w, 0], 270: [0, -1, -1, 0, h, w]}[rot];
   const t = [m[0] * scale, m[1] * scale, m[2] * scale, m[3] * scale, m[4] * scale, m[5] * scale];
   const W = (rot % 180 ? h : w) * scale, H = (rot % 180 ? w : h) * scale;
-  return {width: W, height: H, scale, transform: t,
+  return {width: W, height: H, scale, rotation: rot, transform: t,
     convertToViewportPoint: (x, y) => [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]],
     convertToPdfPoint: (x, y) => { const d = t[0] * t[3] - t[1] * t[2]; return [((x - t[4]) * t[3] - (y - t[5]) * t[2]) / d, ((y - t[5]) * t[0] - (x - t[4]) * t[1]) / d]; }};
 }
 const hex2rgb = h => { const n = parseInt(String(h || "#000000").slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; };
-/* overlays live in PDF space: an anchor (their bottom-left corner as seen), a size in
-   points and the angle the page showed at — so a page rotated later carries them along */
 function ovScreen(o){
   const [sx, sy] = ED.vp.convertToViewportPoint(o.ax, o.ay);
   return {left: sx, top: sy - o.h * ED.scale, w: o.w * ED.scale, h: o.h * ED.scale, turn: (ED.rot - o.theta + 360) % 360};
 }
+const boxStyle = o => { const s = ovScreen(o); return `left:${s.left}px;top:${s.top}px;width:${s.w}px;height:${s.h}px;transform:rotate(${s.turn}deg);`; };
+/* a drawn line through its points, as an SVG path; a pen stroke is rounded between them */
+function pathOf(pts, type, width){
+  if (type === "pen" && pts.length > 2){
+    let d = `M${pts[0][0]} ${pts[0][1]}`;
+    for (let i = 1; i < pts.length - 1; i++) d += ` Q${pts[i][0]} ${pts[i][1]} ${(pts[i][0] + pts[i + 1][0]) / 2} ${(pts[i][1] + pts[i + 1][1]) / 2}`;
+    return `${d} L${pts.at(-1)[0]} ${pts.at(-1)[1]}`;
+  }
+  let d = pts.map((p, i) => `${i ? "L" : "M"}${p[0]} ${p[1]}`).join(" ");
+  if (type === "arrow"){
+    const [a, b] = [pts[0], pts.at(-1)], t = Math.atan2(b[1] - a[1], b[0] - a[0]), len = Math.max(8, width * 4.5);
+    for (const q of [2.65, -2.65]) d += ` M${b[0]} ${b[1]} L${b[0] + len * Math.cos(t + q)} ${b[1] + len * Math.sin(t + q)}`;
+  }
+  return d;
+}
+function inkInner(o){
+  const pts = o.pts.map(p => ED.vp.convertToViewportPoint(...p)), d = pathOf(pts, o.type, o.width * ED.scale), w = Math.max(1, o.width * ED.scale);
+  return `<path class="hit" data-o="${o.id}" d="${d}" stroke-width="${w + 10}"/><path d="${d}" stroke="${o.color}" stroke-width="${w}"/>` +
+    (S.ovSel === o.id && o.type !== "pen" ? [pts[0], pts.at(-1)].map((p, i) => `<circle data-o="${o.id}" data-end="${i}" cx="${p[0]}" cy="${p[1]}" r="6"/>`).join("") : "");
+}
+const pad = o => o.frame ? o.size * 0.35 : 0;
+function textStyle(o){
+  return `font-size:${o.size * ED.scale}px;color:${o.color};font-family:${FONTS[o.font || "helv"][0]};font-weight:${o.bold ? 700 : 400};font-style:${o.italic ? "italic" : "normal"};` +
+    (o.frame ? `border:${Math.max(1, o.size * 0.07 * ED.scale)}px solid ${o.color};border-radius:${o.size * 0.18 * ED.scale}px;text-align:center;padding:${o.size * 0.28 * ED.scale}px 0;` : "");
+}
 function drawOverlays(){
-  const pg = S.pages.find(p => p.id === S.edit), layer = $("#layer"); if (!pg || !layer) return;
+  const pg = edPage(), layer = $("#layer"); if (!pg || !layer || !ED.vp) return;
+  const runs = [...layer.querySelectorAll(".run")];
   layer.innerHTML = pg.ov.map(o => {
-    const s = ovScreen(o);
-    const st = `left:${s.left}px;top:${s.top}px;width:${s.w}px;height:${s.h}px;transform:rotate(${s.turn}deg);`;
-    const sel = S.ovSel === o.id ? " sel" : "";
-    if (o.type === "text") return `<div class="ov text${sel}" data-o="${o.id}" style="${st}font-size:${o.size * ED.scale}px;color:${o.color};font-weight:${o.bold ? 700 : 400}">${esc(o.text)}<span class="hd"></span></div>`;
-    if (o.type === "image") return `<div class="ov${sel}" data-o="${o.id}" style="${st}"><img src="${o.src}"><span class="hd"></span></div>`;
-    const fill = o.type === "cover" ? `background:${o.color || "#ffffff"};` : o.type === "highlight" ? `background:${o.color || "#ffe14d"};opacity:${o.opacity ?? 0.4};`
-      : o.type === "redact" ? "background:#000;" : "";
-    const border = o.type === "box" ? `border:${Math.max(1, (o.width || 1.5) * ED.scale)}px solid ${o.color || "#9c2f2f"};` : "";
-    return `<div class="ov${sel}" data-o="${o.id}" style="${st}${fill}${border}"><span class="hd"></span></div>`;
-  }).join("");
+    const sel = S.ovSel === o.id ? " sel" : "", px = Math.max(1, (o.width || 1.5) * ED.scale);
+    if (INK.has(o.type)) return `<svg class="ink${sel}" data-ink="${o.id}">${inkInner(o)}</svg>`;
+    const at = `class="ov ${o.type}${sel}" data-o="${o.id}"`, st = boxStyle(o), hd = `<span class="hd"></span>`;
+    if (o.type === "text") return (o.cover ? `<div class="cov" style="${boxStyle(o.cover)}background:${o.cover.color}"></div>` : "") +
+      `<div ${at} style="${st}${textStyle(o)}">${esc(o.text || " ")}${hd}</div>`;
+    if (o.type === "image") return `<div ${at} style="${st}"><img src="${IMG.get(o.img) || ""}">${hd}</div>`;
+    if (o.type === "note") return `<div ${at} style="${st}background:${o.color}" title="${esc(o.text)}">≡</div>`;
+    const look = {cover: `background:${o.color || "#ffffff"};`, highlight: `background:${o.color};opacity:${o.opacity ?? 0.4};`, redact: "background:#000;",
+      box: `border:${px}px solid ${o.color};`, ellipse: `border:${px}px solid ${o.color};border-radius:50%;`, underline: "", strike: ""}[o.type];
+    const line = o.type === "underline" || o.type === "strike" ? `<i class="ln" style="height:${px}px;background:${o.color};${o.type === "underline" ? "bottom:0" : "top:calc(52% - 1px)"}"></i>` : "";
+    return `<div ${at} style="${st}${look}">${line}${hd}</div>`;
+  }).join("") + (pg.crop ? cropHtml(pg.crop) : "");
+  if (S.tool === "edittext") layer.prepend(...runs.filter(r => !pg.ov.some(o => o.run === r.dataset.key)));
   drawProps(); drawOvList();
 }
+function cropHtml(c){
+  const [x0, y0] = ED.vp.convertToViewportPoint(c[0], c[1]), [x1, y1] = ED.vp.convertToViewportPoint(c[2], c[3]);
+  return `<div class="cropv"><i style="left:${Math.min(x0, x1)}px;top:${Math.min(y0, y1)}px;width:${Math.abs(x1 - x0)}px;height:${Math.abs(y1 - y0)}px"></i></div>`;
+}
 function drawOvList(){
-  const pg = S.pages.find(p => p.id === S.edit);
-  $("#ovList").innerHTML = pg && pg.ov.length ? pg.ov.map(o => `<div class="li" data-pick="${o.id}"><span class="nm">${esc({text: "Text", highlight: "Highlight", cover: "White-out", redact: "Redaction",
-      box: "Box", image: o.sig ? "Signature" : "Image"}[o.type])}${o.type === "text" ? `: ${esc(o.text.slice(0, 30))}` : ""}</span>
-      <button class="btn ghost sm" data-delov="${o.id}" title="Remove">✕</button></div>`).join("") : `<span class="hint">Nothing added.</span>`;
+  const pg = edPage();
+  $("#ovList").innerHTML = pg && (pg.ov.length || pg.crop) ? pg.ov.map(o => `<div class="li${o.id === S.ovSel ? " on" : ""}" data-pick="${o.id}"><span class="nm">${esc(o.cover ? "Changed text" : o.frame ? "Stamp" : o.sig ? "Signature" : NAMES[o.type])}${o.text ? `: ${esc(o.text.slice(0, 30))}` : ""}</span>
+      <button class="btn ghost sm" data-delov="${o.id}" title="Remove">✕</button></div>`).join("") +
+      (pg.crop ? `<div class="li"><span class="nm">Crop</span><button class="btn ghost sm" data-uncrop="1" title="Show the whole page again">✕</button></div>` : "") : `<span class="hint">Nothing added.</span>`;
 }
 $("#ovList").addEventListener("click", e => {
   const d = e.target.closest("[data-delov]"); if (d){ delOverlay(d.dataset.delov); return; }
-  const p = e.target.closest("[data-pick]"); if (p){ S.ovSel = p.dataset.pick; drawOverlays(); }
+  if (e.target.closest("[data-uncrop]")){ snapshot(); delete edPage().crop; drawOverlays(); return; }
+  const p = e.target.closest("[data-pick]"); if (p){ setTool(null); S.ovSel = p.dataset.pick; drawOverlays(); }
 });
-function delOverlay(id){ const pg = S.pages.find(p => p.id === S.edit); if (!pg) return; snapshot(); pg.ov = pg.ov.filter(o => o.id !== id); S.ovSel = null; drawOverlays(); }
+function delOverlay(id){ const pg = edPage(); if (!pg) return; snapshot(); pg.ov = pg.ov.filter(o => o.id !== id); S.ovSel = null; drawOverlays(); }
+
+/* the panel on the right: the chosen thing's look, or — with a tool picked — how the next one will look */
+function lookRows(o, type){
+  const num = (id, label, v, lo, hi, step = 1, w = 60) => `<label class="lbl">${label}</label><input type="number" id="${id}" value="${v}" min="${lo}" max="${hi}" step="${step}" style="width:${w}px">`;
+  let h = "";
+  if (type === "text"){
+    h += `<div class="row"><label class="lbl">Font</label><select id="pFont"><option value="helv">Helvetica / Arial</option><option value="times">Times</option><option value="cour">Courier</option></select></div>
+      <div class="row">${num("pSize", "Size", Math.round(o.size * 10) / 10, 4, 200, 0.5)}
+        <label class="f" style="font-size:11.5px"><input type="checkbox" id="pBold" ${o.bold ? "checked" : ""}> Bold</label>
+        <label class="f" style="font-size:11.5px"><input type="checkbox" id="pItal" ${o.italic ? "checked" : ""}> Italic</label></div>`;
+  }
+  if (o.color) h += `<div class="row"><label class="lbl">Colour</label><input type="color" id="pColor" value="${o.color}">
+      ${["#000000", "#1a4fa3", "#c0392b", "#1e7d46", ...(type === "highlight" ? ["#ffe14d", "#9be38a"] : ["#ffffff"])].map(c => `<button class="sw" data-sw="${c}" style="background:${c}" title="${c}"></button>`).join("")}</div>`;
+  if (o.width) h += `<div class="row">${num("pWidth", "Width", o.width, 0.25, 40, 0.25)}</div>`;
+  if (o.opacity != null) h += `<div class="row">${num("pOp", "Opacity", o.opacity, 0.05, 1, 0.05, 64)}</div>`;
+  return h;
+}
 function drawProps(){
-  const pg = S.pages.find(p => p.id === S.edit), o = pg?.ov.find(x => x.id === S.ovSel), box = $("#ovProps");
-  if (!o){ box.innerHTML = `<p class="hint">${S.tool ? `<b>${esc($(`#edTools [data-t=${S.tool}]`)?.textContent || "")}</b> — ${S.tool === "text" || S.tool === "date" || S.tool === "check" ? "click where it goes." : S.tool === "image" || S.tool === "sig" ? "" : "drag over the page."}`
-      : "Pick a tool, then click or drag on the page. Click something you added to change, move (drag) or resize it (corner). It is written into the PDF when you save."}</p>`; return; }
-  const col = o.type === "cover" ? "#ffffff" : o.color;
-  box.innerHTML = `${o.type === "text" ? `<div class="row"><textarea id="pText" rows="3" style="width:100%">${esc(o.text)}</textarea></div>
-      <div class="row"><label class="lbl">Size</label><input type="number" id="pSize" value="${o.size}" min="4" max="200" style="width:60px">
-        <label class="f" style="font-size:11.5px"><input type="checkbox" id="pBold" ${o.bold ? "checked" : ""}> Bold</label></div>` : ""}
-    ${o.type !== "image" && o.type !== "redact" ? `<div class="row"><label class="lbl">Colour</label><input type="color" id="pColor" value="${col || "#000000"}"></div>` : ""}
+  const pg = edPage(), o = selOv(), box = $("#ovProps");
+  if (box.contains(document.activeElement) && box.dataset.for === (o?.id || `tool:${S.tool}`)) return;      // being typed in
+  box.dataset.for = o?.id || `tool:${S.tool}`;
+  if (!o){
+    const t = {date: "text", check: "text", cross: "text"}[S.tool] || S.tool;
+    box.innerHTML = S.tool ? `<h4>${esc($(`#edTools [data-t=${S.tool}]`)?.textContent.replace(/^\S+\s/, "") || "")}</h4><p class="hint">${HOW[S.tool] || ""}</p>${DEF[t] ? lookRows(DEF[t], t) : ""}
+        ${S.tool === "crop" && pg ? cropRows(pg) : ""}${S.tool === "cover" ? `<p class="hint">White-out hides; the words underneath stay in the file. Use Redact to remove them.</p>` : ""}`
+      : `<p class="hint">Pick a tool above, then click or drag on the page. Click something you added to change, move or resize it. It is written into the PDF when you save.</p>`;
+    wireLook(DEF[t] || {}, t, null); wireCrop(pg);
+    return;
+  }
+  const pages = S.pages.length > 1 && !o.cover;
+  box.innerHTML = `<h4>${esc(o.cover ? "Changed text" : o.frame ? "Stamp" : o.sig ? "Signature" : NAMES[o.type])}</h4>
+    ${o.type === "text" || o.type === "note" ? `<div class="row"><textarea id="pText" rows="3" style="width:100%" ${o.tick ? "disabled" : ""}>${esc(o.text)}</textarea></div>` : ""}
+    ${lookRows(o, o.type)}
     ${o.type === "redact" ? `<p class="hint">When saved, this page becomes a picture with the box painted black: what is under it is gone from the file. The rest of the page is read back with OCR, so it can still be searched (Convert tab: <i>Keep redacted pages searchable</i>).</p>` : ""}
-    ${o.type === "highlight" ? `<div class="row"><label class="lbl">Opacity</label><input type="number" id="pOp" value="${o.opacity ?? 0.4}" min="0.05" max="1" step="0.05" style="width:64px"></div>` : ""}
-    <div class="row"><button class="btn sm danger" id="pDel">✕ Remove</button><button class="btn sm" id="pDone">Done</button></div>
-    ${o.type === "text" ? `<p class="hint">Standard PDF fonts: letters outside Western European ones are written as “?”.</p>` : ""}`;
-  const upd = () => { drawOverlays(); };
-  $("#pText")?.addEventListener("input", e => { o.text = e.target.value; o.h = textH(o); o.w = textW(o); refreshOv(o); });
-  $("#pSize")?.addEventListener("change", e => { o.size = Math.max(4, +e.target.value || 12); o.h = textH(o); o.w = textW(o); upd(); });
-  $("#pBold")?.addEventListener("change", e => { o.bold = e.target.checked; o.w = textW(o); upd(); });
-  $("#pColor")?.addEventListener("input", e => { o.color = e.target.value; refreshOv(o); });
-  $("#pOp")?.addEventListener("change", e => { o.opacity = +e.target.value; upd(); });
+    ${o.type === "note" ? `<p class="hint">Saved as a PDF comment: a reader opens it from its icon.</p>` : ""}
+    ${o.cover ? `<p class="hint">Covers “${esc(o.was.slice(0, 40))}” and writes the new words on top. The old words are hidden, not removed: a search of the PDF still finds them. Use Redact to remove them.</p>` : ""}
+    <div class="row"><button class="btn sm danger" id="pDel">✕ Remove</button>${o.cover ? "" : `<button class="btn sm" id="pDup" title="Ctrl+D">⧉ Duplicate</button>`}<button class="btn sm" id="pDone">Done</button></div>
+    ${pages ? `<div class="row" style="border-top:1px solid var(--line-2);padding-top:8px"><label class="lbl" style="min-width:0">Also on pages</label><input type="text" id="pCopyTo" placeholder="all, or 2-5, 8" style="width:96px"><button class="btn sm" id="pCopy">Copy</button></div>` : ""}`;
+  $("#pText")?.addEventListener("input", e => { snapOnce(`text${o.id}`); o.text = e.target.value; if (o.type === "text"){ fitText(o); refreshOv(o); } drawOvList(); });
+  wireLook(o, o.type, o);
   $("#pDel").onclick = () => delOverlay(o.id);
   $("#pDone").onclick = () => { S.ovSel = null; drawOverlays(); };
+  if ($("#pDup")) $("#pDup").onclick = () => duplicate(o);
+  if ($("#pCopy")) $("#pCopy").onclick = () => copyTo(o, $("#pCopyTo").value);
+}
+function wireLook(t, type, o){
+  const set = (k, v) => { if (o) snapOnce(k + o.id); t[k] = v; if (DEF[type] && k in DEF[type] && !(o && (o.cover || o.frame))) DEF[type][k] = v;
+                          if (o){ if (type === "text") fitText(o); refreshOv(o); } };
+  if ($("#pFont")){ $("#pFont").value = t.font || "helv"; $("#pFont").onchange = e => set("font", e.target.value); }
+  $("#pSize")?.addEventListener("change", e => set("size", Math.max(4, Math.min(400, +e.target.value || 12))));
+  $("#pBold")?.addEventListener("change", e => set("bold", e.target.checked));
+  $("#pItal")?.addEventListener("change", e => set("italic", e.target.checked));
+  $("#pColor")?.addEventListener("input", e => set("color", e.target.value));
+  $$("#ovProps [data-sw]").forEach(b => b.onclick = () => { $("#pColor").value = b.dataset.sw; set("color", b.dataset.sw); });
+  $("#pWidth")?.addEventListener("change", e => set("width", Math.max(0.25, +e.target.value || 1.5)));
+  $("#pOp")?.addEventListener("change", e => set("opacity", Math.max(0.05, Math.min(1, +e.target.value || 0.4))));
+}
+function cropRows(pg){
+  return pg.crop ? `<p class="hint">Keeps ${Math.round(pg.crop[2] - pg.crop[0])} × ${Math.round(pg.crop[3] - pg.crop[1])} points of this page. The rest is hidden, not removed.</p>
+    <div class="row"><button class="btn sm" id="crAll">Same crop on every page</button><button class="btn sm" id="crNo">Remove the crop</button></div>` : "";
+}
+function wireCrop(pg){
+  if ($("#crAll")) $("#crAll").onclick = () => { snapshot(); S.pages.forEach(p => { if (p !== pg) p.crop = [...pg.crop]; }); say(`Every page is cropped the same way (${S.pages.length}).`, "ok"); };
+  if ($("#crNo")) $("#crNo").onclick = e => { e.target.blur(); snapshot(); delete pg.crop; drawOverlays(); };
 }
 function refreshOv(o){
+  if (INK.has(o.type)){ const s = $(`#layer [data-ink="${o.id}"]`); if (s) s.innerHTML = inkInner(o); return; }
   const el = $(`#layer [data-o="${o.id}"]`); if (!el) return;
-  const s = ovScreen(o);
+  const s = ovScreen(o), px = Math.max(1, (o.width || 1.5) * ED.scale);
+  if (o.type === "text"){ el.style.cssText = boxStyle(o) + textStyle(o); el.firstChild.nodeValue = o.text || " "; return; }
   Object.assign(el.style, {left: `${s.left}px`, top: `${s.top}px`, width: `${s.w}px`, height: `${s.h}px`});
-  if (o.type === "text"){ el.firstChild.nodeValue = o.text; el.style.color = o.color; }
-  else if (o.type === "cover") el.style.background = o.color;
-  else if (o.type === "highlight") el.style.background = o.color;
-  else if (o.type === "box") el.style.borderColor = o.color;
-  drawOvList();
+  if (o.type === "cover" || o.type === "highlight" || o.type === "note") el.style.background = o.color;
+  if (o.type === "highlight") el.style.opacity = o.opacity;
+  if (o.type === "box" || o.type === "ellipse") el.style.border = `${px}px solid ${o.color}`;
+  const ln = el.querySelector(".ln"); if (ln) Object.assign(ln.style, {height: `${px}px`, background: o.color});
 }
-/* text metrics: Helvetica, as pdf-lib will write it */
+/* text metrics: the standard fonts, as pdf-lib will write them */
 let MEASURE = null;
 function textW(o){
   if (!MEASURE) MEASURE = document.createElement("canvas").getContext("2d");
-  MEASURE.font = `${o.bold ? "bold " : ""}${o.size}px Helvetica, Arial, sans-serif`;
-  return Math.max(...String(o.text || " ").split("\n").map(l => MEASURE.measureText(l || " ").width)) + 2;
+  MEASURE.font = `${o.italic ? "italic " : ""}${o.bold ? "bold " : ""}${o.size}px ${FONTS[o.font || "helv"][0]}`;
+  return Math.max(...String(o.text || " ").split("\n").map(l => MEASURE.measureText(l || " ").width)) + 2 + 2 * pad(o);
 }
-const textH = o => String(o.text || " ").split("\n").length * o.size * 1.2;
+const nLines = o => String(o.text || " ").split("\n").length;
+const textH = o => nLines(o) * o.size * 1.2 + 2 * pad(o);
+/* a new size or text: the top edge stays where it is */
+function fitText(o){
+  const h = textH(o), grow = h - (o.h ?? h), t = o.theta * Math.PI / 180;
+  o.w = textW(o); o.h = h; o.ax += Math.sin(t) * grow; o.ay -= Math.cos(t) * grow;
+}
+function setTool(t){
+  S.tool = t;
+  $$("#edTools [data-t]").forEach(x => x.classList.toggle("on", x.dataset.t === (S.tool || "select")));
+  $("#stage").classList.toggle("drawing", !!t && t !== "edittext");
+  $$("#layer .run").forEach(r => r.remove());
+  if (t === "edittext") showRuns();
+}
 $("#edTools").addEventListener("click", async e => {
+  const a = e.target.closest("[data-e]");
+  if (a){
+    const pg = edPage(), k = a.dataset.e;
+    if (k === "undo" || k === "redo") act(k);
+    else if (pg){ snapshot(); pg.rot = (pg.rot + (k === "rotl" ? 270 : 90)) % 360; drawEditor(); }
+    return;
+  }
   const b = e.target.closest("[data-t]"); if (!b) return;
   const t = b.dataset.t;
-  if (!S.edit){ say("Open a page first (double-click one on the Pages tab).", "err"); return; }
+  if (!edPage()){ say("Open a PDF first.", "err"); return; }
   if (t === "image"){
     const r = await api().open_dialog({types: ["Images (*.png;*.jpg;*.jpeg)"]});
     const p = (r?.paths || [])[0]; if (!p) return;
-    const f = await readFile(p);
-    const mime = /\.png$/i.test(p) ? "image/png" : "image/jpeg";
-    placeImage(`data:${mime};base64,${await bytesB64(f.bytes)}`, false); return;
+    const f = await readFile(p); prog(null);
+    placeImage(`data:${/\.png$/i.test(p) ? "image/png" : "image/jpeg"};base64,${await bytesB64(f.bytes)}`, false); return;
   }
   if (t === "sig"){ sigOpen(); return; }
-  S.tool = S.tool === t ? null : t;
-  $$("#edTools .btn").forEach(x => x.classList.toggle("on", x.dataset.t === S.tool));
-  S.ovSel = null; drawProps();
+  if (t === "stamp"){ $("#stampDlg").classList.add("on"); return; }
+  S.ovSel = null; setTool(t === "select" || S.tool === t ? null : t); drawOverlays();
 });
+/* a new box-like thing in the middle of what is seen */
+function middle(w, h){
+  const st = $("#stage"), box = $(".pagebox").getBoundingClientRect(), r = st.getBoundingClientRect();
+  const cx = Math.max(w * ED.scale / 2, Math.min(ED.vp.width, (Math.max(r.left, box.left) + Math.min(r.right, box.right)) / 2 - box.left));
+  const cy = Math.max(h * ED.scale / 2, Math.min(ED.vp.height, (Math.max(r.top, box.top) + Math.min(r.bottom, box.bottom)) / 2 - box.top));
+  return ED.vp.convertToPdfPoint(cx - w * ED.scale / 2, cy + h * ED.scale / 2);
+}
+function addOv(o){ const pg = edPage(); snapshot(); pg.ov.push(o); setTool(null); S.ovSel = o.id; drawOverlays(); return o; }
 function placeImage(src, sig){
-  const pg = S.pages.find(p => p.id === S.edit); if (!pg) return;
+  if (!edPage()) return;
   const img = new Image();
   img.onload = () => {
-    const maxW = ED.vp.width / ED.scale * 0.4, w = Math.min(maxW, img.width * 0.75), h = w * img.height / img.width;
-    const [ax, ay] = ED.vp.convertToPdfPoint(ED.vp.width / 2 - w * ED.scale / 2, ED.vp.height / 2 + h * ED.scale / 2);
-    snapshot();
-    const o = {id: uid(), type: "image", src, sig, ax, ay, w, h, theta: ED.rot};
-    pg.ov.push(o); S.ovSel = o.id; drawOverlays();
+    const w = Math.min(ED.vp.width / ED.scale * 0.4, img.width * 0.75), h = w * img.height / img.width, [ax, ay] = middle(w, h), key = uid();
+    IMG.set(key, src);
+    addOv({id: uid(), type: "image", img: key, sig, ax, ay, w, h, theta: ED.rot});
     say(sig ? "Signature placed — drag it into place, resize from its corner." : "Image placed — drag it into place, resize from its corner.", "ok");
   };
   img.src = src;
 }
+$("#stampDlg").addEventListener("click", e => {
+  const b = e.target.closest("[data-stamp]"); if (!b) return;
+  const text = b.dataset.stamp || $("#stText").value.trim();
+  if (!text){ say("Type the stamp's text first.", "err"); $("#stText").focus(); return; }
+  $("#stampDlg").classList.remove("on");
+  const o = {id: uid(), type: "text", frame: true, text: text + ($("#stDate").checked ? `\n${new Date().toLocaleDateString()}` : ""), size: 24, bold: true, font: "helv",
+             color: b.dataset.color || $("#stColor").value, theta: ED.rot};
+  o.w = textW(o); o.h = textH(o); [o.ax, o.ay] = middle(o.w, o.h);
+  addOv(o); say("Stamp placed — drag it into place. “Also on pages” puts it on others.", "ok");
+});
+function duplicate(o){
+  const c = JSON.parse(JSON.stringify(o)); c.id = uid(); shift(c, 14, 14);
+  addOv(c);
+}
+/* moved by dx, dy as seen (screen pixels) */
+function shift(o, dx, dy, from = o){
+  const mv = (x, y) => { const [a, b] = ED.vp.convertToViewportPoint(x, y); return ED.vp.convertToPdfPoint(a + dx, b + dy); };
+  if (o.pts) o.pts = from.pts.map(p => mv(...p)); else [o.ax, o.ay] = mv(from.ax, from.ay);
+}
+/* the same thing at the same place, as seen, on other pages — whatever their size and rotation */
+async function geomOf(p){
+  if (p.blank) return blankViewport(p.blank.w, p.blank.h, p.rot % 360, 1);
+  const page = await docOf(p.doc).js.getPage(p.index + 1); return page.getViewport({scale: 1, rotation: (page.rotate + p.rot) % 360});
+}
+async function copyTo(o, range){
+  const pg = edPage(), to = [...parseRanges(/^\s*all\s*$/i.test(range) ? "" : range, S.pages.length)].map(i => S.pages[i - 1]).filter(p => p !== pg && !(o.type === "redact" && p.blank));
+  if (!to.length){ say("No other page in that range.", "err"); return; }
+  const a = await geomOf(pg), bs = await Promise.all(to.map(geomOf));
+  snapshot();
+  to.forEach((p, i) => {
+    const b = bs[i], c = JSON.parse(JSON.stringify(o)); c.id = uid();
+    const mv = (x, y) => { const [sx, sy] = a.convertToViewportPoint(x, y); return b.convertToPdfPoint(sx / a.width * b.width, sy / a.height * b.height); };
+    if (c.pts) c.pts = c.pts.map(q => mv(...q)); else { [c.ax, c.ay] = mv(c.ax, c.ay); c.theta = (b.rotation - a.rotation + c.theta + 720) % 360; }
+    p.ov.push(c);
+  });
+  say(`Copied to ${to.length} more page${to.length === 1 ? "" : "s"}.`, "ok");
+}
+
+/* ---- the text already on the page ----
+   Lines of it, from the PDF (or from OCR, on a scan that was read): changing one covers
+   the old words in the paper's colour and writes the new ones in their place. */
+async function runsOf(pg){
+  if (pg.blank) return [];
+  const key = `${pg.doc}:${pg.index}`;
+  if (ED.runs?.key === key + !!pg.ocr) return ED.runs.list;
+  const page = await docOf(pg.doc).js.getPage(pg.index + 1), tc = await page.getTextContent(), bits = [];
+  for (const it of tc.items){
+    if (!it.str || !it.str.trim()) continue;
+    const [a, b, c, d, e, f] = it.transform, th = Math.atan2(b, a), size = Math.hypot(c, d) || Math.hypot(a, b);
+    let font = null; try { font = page.commonObjs.has(it.fontName) ? page.commonObjs.get(it.fontName) : null; } catch (x) { /* not loaded */ }
+    const nm = `${font?.name || ""} ${tc.styles[it.fontName]?.fontFamily || ""}`.toLowerCase();
+    bits.push({s: it.str, th, size, x: e * Math.cos(th) + f * Math.sin(th), y: -e * Math.sin(th) + f * Math.cos(th), w: it.width,
+               bold: !!font?.bold || /bold|black|heavy|semibold/.test(nm), italic: !!font?.italic || /italic|oblique/.test(nm),
+               font: /mono|courier|consol/.test(nm) ? "cour" : /times|roman|georgia|garamond|cambria|book|minion/.test(nm) || (/serif/.test(nm) && !/sans/.test(nm)) ? "times" : "helv"});
+  }
+  if (!bits.length && pg.ocr) for (const line of S.ocrCache.get(key)?.lines || []){
+    if (!line.length) continue;
+    const th = line[0].theta * Math.PI / 180, size = line.map(w => w.h).sort((p, q) => p - q)[line.length >> 1] * 0.95;
+    for (const w of line) bits.push({s: w.t, th, size, x: w.ax * Math.cos(th) + w.ay * Math.sin(th), y: -w.ax * Math.sin(th) + w.ay * Math.cos(th) + size * 0.2, w: w.w, font: "helv"});
+  }
+  bits.sort((p, q) => p.th - q.th || (Math.abs(p.y - q.y) > Math.min(p.size, q.size) * 0.3 ? q.y - p.y : p.x - q.x));
+  const list = [];
+  for (const b of bits){
+    const l = list.at(-1), gap = l ? b.x - (l.x + l.w) : 0;
+    if (l && Math.abs(l.th - b.th) < 0.01 && Math.abs(l.y - b.y) < b.size * 0.3 && Math.abs(l.size - b.size) < b.size * 0.25 && gap > -b.size * 0.5 && gap < b.size * 0.9){
+      l.s += (gap > b.size * 0.13 && !/\s$/.test(l.s) && !/^\s/.test(b.s) ? " " : "") + b.s; l.w = b.x + b.w - l.x;
+    } else list.push({...b});
+  }
+  list.forEach(r => {
+    const c = Math.cos(r.th), s = Math.sin(r.th), at = up => [r.x * c - (r.y + up) * s, r.x * s + (r.y + up) * c];
+    r.theta = (Math.round(r.th * 180 / Math.PI * 100) / 100 + 360) % 360; r.key = `${Math.round(r.x)}:${Math.round(r.y)}:${r.theta}`;
+    [r.ax, r.ay] = at(-r.size * 0.27); r.h = r.size * 1.2;
+  });
+  ED.runs = {key: key + !!pg.ocr, list};
+  return list;
+}
+async function showRuns(){
+  const pg = edPage(); if (!pg) return;
+  const list = await runsOf(pg), layer = $("#layer");
+  if (pg !== edPage() || S.tool !== "edittext" || !layer) return;
+  layer.querySelectorAll(".run").forEach(r => r.remove());
+  if (!list.length){ say(pg.blank ? "A blank page has no text — use Add text." : "This page is a picture: read it with OCR first (Convert tab), or white it out and add text.", "err"); return; }
+  layer.insertAdjacentHTML("afterbegin", list.map((r, i) => pg.ov.some(o => o.run === r.key) ? "" :
+    `<div class="run" data-run="${i}" data-key="${r.key}" style="${boxStyle(r)}" title="Click to change"></div>`).join(""));
+}
+/* the paper's colour (the commonest) and the ink's (the farthest from it) under a line of text */
+function coloursOf(r){
+  try {
+    const ps = [[0, 0], [r.w, 0], [r.w, r.h], [0, r.h]].map(([x, y]) => { const t = r.theta * Math.PI / 180;
+      return ED.vp.convertToViewportPoint(r.ax + x * Math.cos(t) - y * Math.sin(t), r.ay + x * Math.sin(t) + y * Math.cos(t)); });
+    const xs = ps.map(p => p[0] * ED.dpr), ys = ps.map(p => p[1] * ED.dpr), x0 = Math.max(0, Math.floor(Math.min(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys)));
+    const px = ED.canvas.getContext("2d").getImageData(x0, y0, Math.max(1, Math.ceil(Math.max(...xs)) - x0), Math.max(1, Math.ceil(Math.max(...ys)) - y0)).data, n = new Map();
+    for (let i = 0; i < px.length; i += 4){ const k = px[i] << 16 | px[i + 1] << 8 | px[i + 2]; n.set(k, (n.get(k) || 0) + 1); }
+    const paper = [...n].sort((a, b) => b[1] - a[1])[0][0], ch = k => [k >> 16 & 255, k >> 8 & 255, k & 255], P = ch(paper);
+    let ink = 0, far = -1;
+    for (const k of n.keys()){ const c = ch(k), d = (c[0] - P[0]) ** 2 + (c[1] - P[1]) ** 2 + (c[2] - P[2]) ** 2; if (d > far){ far = d; ink = k; } }
+    const hex = k => `#${k.toString(16).padStart(6, "0")}`;
+    return [hex(paper), far > 900 ? hex(ink) : "#000000"];
+  } catch (e){ return ["#ffffff", "#000000"]; }
+}
+function changeRun(i){
+  const r = ED.runs?.list[i], pg = edPage(); if (!r || !pg) return;
+  const [paper, ink] = coloursOf(r), t = r.theta * Math.PI / 180, x = -r.size * 0.08, y = r.size * 0.02;
+  const o = {id: uid(), type: "text", text: r.s, was: r.s, run: r.key, size: Math.round(r.size * 100) / 100, color: ink, bold: r.bold, italic: r.italic, font: r.font, theta: r.theta, ax: r.ax, ay: r.ay,
+             cover: {ax: r.ax + x * Math.cos(t) - y * Math.sin(t), ay: r.ay + x * Math.sin(t) + y * Math.cos(t), w: r.w + r.size * 0.16, h: r.size * 1.2, theta: r.theta, color: paper}};
+  o.w = textW(o); o.h = textH(o);
+  snapshot(); pg.ov.push(o); S.ovSel = o.id; drawOverlays();
+  setTimeout(() => editText(o, true), 20);
+}
+
 /* clicks and drags on the page: new things, moving, resizing */
 let gest = null;
+const layerAt = e => { const r = $("#layer").getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
 $("#stage").addEventListener("mousedown", e => {
-  const layer = $("#layer"); if (!layer || !layer.contains(e.target) && e.target !== layer) return;
-  const pg = S.pages.find(p => p.id === S.edit), r = layer.getBoundingClientRect();
-  const x = e.clientX - r.left, y = e.clientY - r.top;
-  const ovEl = e.target.closest(".ov");
-  if (ovEl && !S.tool){
-    if (ovEl.isContentEditable) return;
-    const o = pg.ov.find(v => v.id === ovEl.dataset.o); S.ovSel = o.id;
-    snapshot();
-    gest = {kind: e.target.classList.contains("hd") ? "size" : "move", o, x, y, ax: o.ax, ay: o.ay, w: o.w, h: o.h};
-    $$("#layer .ov").forEach(v => v.classList.toggle("sel", v.dataset.o === o.id)); drawProps(); drawOvList();
+  const layer = $("#layer"); if (e.button || !layer || !layer.contains(e.target)) return;
+  const pg = edPage(), [x, y] = layerAt(e), hit = e.target.closest("[data-o]"), editing = layer.querySelector("[contenteditable=true]");
+  if (editing){ if (editing.contains(e.target)) return; editing.blur(); }
+  if (hit && (!S.tool || S.tool === "edittext")){
+    const o = pg.ov.find(v => v.id === hit.dataset.o); if (!o) return;
+    const redraw = S.ovSel !== o.id; S.ovSel = o.id;
+    gest = {kind: hit.dataset.end != null ? "end" : e.target.classList.contains("hd") ? "size" : "move", end: +hit.dataset.end, o, x, y, from: JSON.parse(JSON.stringify(o)), moved: false};
+    if (redraw) drawOverlays();
     e.preventDefault(); return;
   }
-  if (!S.tool){ S.ovSel = null; drawOverlays(); return; }
+  if (S.tool === "edittext"){ const r = e.target.closest("[data-run]"); if (r){ e.preventDefault(); changeRun(+r.dataset.run); } return; }
+  if (!S.tool){ if (S.ovSel){ S.ovSel = null; drawOverlays(); } return; }
   e.preventDefault();
-  if (["text", "date", "check"].includes(S.tool)){
-    const text = S.tool === "date" ? new Date().toLocaleDateString() : S.tool === "check" ? "✓" : "Text";
-    const o = {id: uid(), type: "text", text, size: S.tool === "check" ? 16 : 12, color: "#000000", bold: false, theta: ED.rot, tick: S.tool === "check"};
+  if (["text", "date", "check", "cross"].includes(S.tool)){
+    const t = S.tool, tick = t === "check" || t === "cross", o = {id: uid(), type: "text", ...DEF.text, theta: ED.rot, tick: tick ? t : undefined,
+      text: t === "date" ? new Date().toLocaleDateString() : t === "check" ? "✔" : t === "cross" ? "✘" : "Text"};
+    if (tick) Object.assign(o, {size: Math.max(16, DEF.text.size), font: "helv", bold: false, italic: false});
     o.w = textW(o); o.h = textH(o);
     [o.ax, o.ay] = ED.vp.convertToPdfPoint(x, y + o.h * ED.scale / 2);
-    snapshot(); pg.ov.push(o); S.ovSel = o.id; S.tool = null;
-    $$("#edTools .btn").forEach(b => b.classList.remove("on")); drawOverlays();
-    if (o.text === "Text") setTimeout(() => editText(o), 30);
+    addOv(o);
+    if (t === "text") setTimeout(() => editText(o, true), 30);
     return;
   }
-  gest = {kind: "new", x, y, type: S.tool};
+  if (S.tool === "note"){
+    const o = {id: uid(), type: "note", text: "", ...DEF.note, w: 20, h: 20, theta: ED.rot};
+    [o.ax, o.ay] = ED.vp.convertToPdfPoint(x, y + 20 * ED.scale);
+    addOv(o); $("#pText").focus(); return;
+  }
+  gest = {kind: "new", x, y, type: S.tool, pts: [[x, y]], over: hit?.dataset.o};
 });
+/* Shift: the nearest of 0, 45, 90… degrees */
+const straight = (a, x, y) => { const n = Math.round(Math.atan2(y - a[1], x - a[0]) / (Math.PI / 4)) * Math.PI / 4, d = Math.hypot(x - a[0], y - a[1]); return [a[0] + d * Math.cos(n), a[1] + d * Math.sin(n)]; };
 document.addEventListener("mousemove", e => {
   if (!gest) return; const layer = $("#layer"); if (!layer) return;
-  const r = layer.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  let [x, y] = layerAt(e);
   if (gest.kind === "new"){
-    let g = $("#ghost"); if (!g){ g = document.createElement("div"); g.id = "ghost"; g.className = "ov sel"; layer.append(g); }
+    const ink = INK.has(gest.type);
+    if (ink && gest.type !== "pen" && e.shiftKey) [x, y] = straight(gest.pts[0], x, y);
+    if (gest.type === "pen"){ const l = gest.pts.at(-1); if (Math.hypot(x - l[0], y - l[1]) >= 2) gest.pts.push([x, y]); } else gest.pts[1] = [x, y];
+    let g = $("#ghost");
+    if (ink){
+      if (!g){ layer.insertAdjacentHTML("beforeend", `<svg class="ink" id="ghost"><path/></svg>`); g = $("#ghost"); }
+      const w = DEF[gest.type].width * ED.scale, p = g.firstChild;
+      p.setAttribute("d", pathOf(gest.pts, gest.type, w)); p.setAttribute("stroke", DEF[gest.type].color); p.setAttribute("stroke-width", w); return;
+    }
+    if (!g){ g = document.createElement("div"); g.id = "ghost"; g.className = "ov sel"; layer.append(g); }
+    const d = DEF[gest.type] || {};
     Object.assign(g.style, {left: `${Math.min(x, gest.x)}px`, top: `${Math.min(y, gest.y)}px`, width: `${Math.abs(x - gest.x)}px`, height: `${Math.abs(y - gest.y)}px`,
-      background: gest.type === "cover" ? "#fff" : gest.type === "redact" ? "#000" : gest.type === "highlight" ? "rgba(255,225,77,.45)" : "transparent", border: gest.type === "box" ? "2px solid #9c2f2f" : ""});
+      background: {cover: d.color, redact: "#000", highlight: d.color, crop: "rgba(13,110,102,.12)"}[gest.type] || "transparent", opacity: gest.type === "highlight" ? d.opacity : 1,
+      border: gest.type === "box" || gest.type === "ellipse" ? `${d.width * ED.scale}px solid ${d.color}` : "", borderRadius: gest.type === "ellipse" ? "50%" : ""});
     return;
   }
-  const dx = x - gest.x, dy = y - gest.y, o = gest.o;
-  if (gest.kind === "move"){
-    const [sx, sy] = ED.vp.convertToViewportPoint(gest.ax, gest.ay);
-    [o.ax, o.ay] = ED.vp.convertToPdfPoint(sx + dx, sy + dy);
+  const dx = x - gest.x, dy = y - gest.y, o = gest.o, f = gest.from;
+  if (!gest.moved){ if (Math.hypot(dx, dy) < 2) return; gest.moved = true; snapshot(); }
+  if (gest.kind === "move") shift(o, dx, dy, f);
+  else if (gest.kind === "end"){
+    const k = gest.end ? o.pts.length - 1 : 0, other = ED.vp.convertToViewportPoint(...o.pts[k ? 0 : o.pts.length - 1]);
+    o.pts[k] = ED.vp.convertToPdfPoint(...(e.shiftKey ? straight(other, x, y) : [x, y]));
   } else {
     // the handle is the bottom-right corner as seen; the box turns by `turn` about its
     // bottom-left corner (the anchor). Width grows along the box's own x, height along
     // its own "down" — which moves the anchor down with it; the top edge stays put.
     const turn = (ED.rot - o.theta + 360) % 360, rad = turn * Math.PI / 180;
     const lx = dx * Math.cos(rad) + dy * Math.sin(rad), ldown = -dx * Math.sin(rad) + dy * Math.cos(rad);
-    o.w = Math.max(6, gest.w + lx / ED.scale);
-    o.h = Math.max(6, gest.h + ldown / ED.scale);
-    if (o.type === "text"){ o.size = Math.max(4, o.h / (String(o.text).split("\n").length * 1.2)); o.w = textW(o); o.h = textH(o); }
-    if (o.type === "image" && !e.shiftKey){ const img = $(`#layer [data-o="${o.id}"] img`); if (img?.naturalWidth) o.h = o.w * img.naturalHeight / img.naturalWidth; }
-    const [sx, sy] = ED.vp.convertToViewportPoint(gest.ax, gest.ay), grow = (o.h - gest.h) * ED.scale;
+    o.w = Math.max(6, f.w + lx / ED.scale);
+    o.h = Math.max(o.type === "text" ? 5 : 3, f.h + ldown / ED.scale);
+    if (o.type === "text"){ o.size = Math.max(4, o.h / (nLines(o) * 1.2 + (o.frame ? 0.7 : 0))); o.w = textW(o); o.h = textH(o); }
+    if (o.type === "image" && !e.shiftKey) o.h = o.w * f.h / f.w;
+    const [sx, sy] = ED.vp.convertToViewportPoint(f.ax, f.ay), grow = (o.h - f.h) * ED.scale;
     [o.ax, o.ay] = ED.vp.convertToPdfPoint(sx - grow * Math.sin(rad), sy + grow * Math.cos(rad));
   }
   refreshOv(o);
 });
-document.addEventListener("mouseup", e => {
+/* a mark dragged over text sits on its lines: one mark a line, as high as the line */
+async function marksOver(pg, x0, y0, w, h){
+  const out = [];
+  for (const r of await runsOf(pg)){
+    const s = ovScreen(r); if (s.turn > 1 && s.turn < 359) continue;
+    const top = Math.max(y0, s.top), bottom = Math.min(y0 + h, s.top + s.h), left = Math.max(x0, s.left - 2), right = Math.min(x0 + w, s.left + s.w + 2);
+    if (bottom - top > s.h * 0.4 && right - left > 4) out.push([left, s.top + s.h * 0.02, right - left, s.h * 0.96]);
+  }
+  return out;
+}
+document.addEventListener("mouseup", async e => {
   if (!gest) return; const g = gest; gest = null;
-  if (g.kind !== "new"){ drawOverlays(); return; }
+  if (g.kind !== "new"){ if (g.moved) drawOverlays(); return; }
   $("#ghost")?.remove();
-  const layer = $("#layer"), r = layer.getBoundingClientRect();
-  const x = e.clientX - r.left, y = e.clientY - r.top;
-  const x0 = Math.min(x, g.x), y0 = Math.min(y, g.y), w = Math.abs(x - g.x), h = Math.abs(y - g.y);
-  if (w < 4 || h < 4){ say("Drag over the page to draw it.", "err"); return; }
-  const pg = S.pages.find(p => p.id === S.edit);
+  const [x, y] = layerAt(e), pg = edPage();
+  if (g.over && Math.hypot(x - g.x, y - g.y) < 4 && g.pts.length < 4){ setTool(null); S.ovSel = g.over; drawOverlays(); return; }   // a click on something added: take hold of it
+  if (INK.has(g.type)){
+    if (g.pts.length < 2 || (g.type !== "pen" && Math.hypot(g.pts[1][0] - g.pts[0][0], g.pts[1][1] - g.pts[0][1]) < 4)){ say("Drag over the page to draw it.", "err"); return; }
+    const o = {id: uid(), type: g.type, ...DEF[g.type], pts: g.pts.map(p => ED.vp.convertToPdfPoint(...p))};
+    snapshot(); pg.ov.push(o);
+    if (g.type !== "pen"){ setTool(null); S.ovSel = o.id; }              // the pen stays in hand
+    drawOverlays(); return;
+  }
+  const x0 = Math.max(0, Math.min(x, g.x)), y0 = Math.max(0, Math.min(y, g.y)), w = Math.min(ED.vp.width, Math.max(x, g.x)) - x0, h = Math.min(ED.vp.height, Math.max(y, g.y)) - y0;
+  if (w < 4 || (h < 4 && !MARK.has(g.type))){ say("Drag over the page to draw it.", "err"); return; }
+  if (g.type === "crop"){
+    const a = ED.vp.convertToPdfPoint(x0, y0), b = ED.vp.convertToPdfPoint(x0 + w, y0 + h);
+    snapshot(); pg.crop = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+    drawOverlays(); say("Cropped — the shaded part is hidden in the saved PDF.", "ok"); return;
+  }
   if (g.type === "redact" && pg.blank){ say("A blank page has nothing to redact — use a box or white-out.", "err"); return; }
-  const [ax, ay] = ED.vp.convertToPdfPoint(x0, y0 + h);
-  const o = {id: uid(), type: g.type, ax, ay, w: w / ED.scale, h: h / ED.scale, theta: ED.rot,
-             color: g.type === "cover" ? "#ffffff" : g.type === "highlight" ? "#ffe14d" : "#9c2f2f", opacity: 0.4, width: 1.5};
-  snapshot(); pg.ov.push(o); S.ovSel = o.id; drawOverlays();
+  let boxes = MARK.has(g.type) ? await marksOver(pg, x0, y0, w, h) : [];
+  if (!boxes.length){ if (h < 4){ say("Drag over the words.", "err"); return; } boxes = [[x0, y0, w, h]]; }
+  snapshot();
+  for (const [bx, by, bw, bh] of boxes){
+    const [ax, ay] = ED.vp.convertToPdfPoint(bx, by + bh);
+    const o = {id: uid(), type: g.type, ...DEF[g.type], ax, ay, w: bw / ED.scale, h: bh / ED.scale, theta: ED.rot};
+    pg.ov.push(o); S.ovSel = o.id;
+  }
+  if (MARK.has(g.type) || g.type === "redact" || g.type === "cover") S.ovSel = null; else setTool(null);   // markers stay in hand
+  drawOverlays();
   if (g.type === "redact") say("Redaction marked — on save this page becomes a picture with the box burned in.", "ok");
 });
 $("#stage").addEventListener("dblclick", e => {
   const el = e.target.closest(".ov.text"); if (!el) return;
-  const pg = S.pages.find(p => p.id === S.edit), o = pg.ov.find(v => v.id === el.dataset.o); if (o) editText(o);
+  const o = edPage().ov.find(v => v.id === el.dataset.o); if (o && !o.tick) editText(o);
 });
-function editText(o){
-  const el = $(`#layer [data-o="${o.id}"]`); if (!el) return;
+function editText(o, fresh){
+  const el = $(`#layer [data-o="${o.id}"]`); if (!el || el.isContentEditable) return;
   el.contentEditable = "true"; el.focus();
-  const sel = getSelection(); sel.selectAllChildren(el);
+  getSelection().selectAllChildren(el);
   let ended = false;
   // blur can fire while the layer is being redrawn: finish on the next turn, once
-  const done = () => { if (ended) return; ended = true; o.text = (el.innerText || "").replace(/\n$/, "") || " "; o.w = textW(o); o.h = textH(o);
-                       setTimeout(() => { el.contentEditable = "false"; drawOverlays(); }); };
+  const done = () => {
+    if (ended) return; ended = true;
+    const text = (el.innerText || "").replace(/\n$/, ""), pg = S.pages.find(p => p.ov.includes(o));
+    if (pg && fresh && (o.cover ? text === o.was : !text.trim())){ pg.ov = pg.ov.filter(v => v !== o); S.hist.pop(); if (S.ovSel === o.id) S.ovSel = null; }   // nothing written after all
+    else if (text !== o.text){ if (!fresh) snapshot(); o.text = text || " "; fitText(o); }
+    setTimeout(() => { el.contentEditable = "false"; drawOverlays(); if (S.tool === "edittext") showRuns(); });
+  };
   el.addEventListener("blur", done, {once: true});
-  el.addEventListener("keydown", ev => { if (ev.key === "Escape"){ ev.preventDefault(); el.blur(); } });
+  el.addEventListener("keydown", ev => { ev.stopPropagation(); if (ev.key === "Escape"){ ev.preventDefault(); el.blur(); } });
 }
-$("#edPrev").onclick = () => { const i = S.pages.findIndex(p => p.id === S.edit); if (i > 0){ S.edit = S.pages[i - 1].id; S.ovSel = null; drawEditor(); } };
-$("#edNext").onclick = () => { const i = S.pages.findIndex(p => p.id === S.edit); if (i >= 0 && i < S.pages.length - 1){ S.edit = S.pages[i + 1].id; S.ovSel = null; drawEditor(); } };
+$("#edPrev").onclick = () => gotoPage(-1);
+$("#edNext").onclick = () => gotoPage(1);
+$("#edBar").addEventListener("click", e => {
+  const z = e.target.closest("[data-z]")?.dataset.z; if (!z || !ED.vp) return;
+  ED.zoom = z === "fit" ? 0 : z === "page" ? "page" : Math.max(0.25, Math.min(5, ED.scale * (z === "in" ? 1.25 : 0.8))); drawEditor();
+});
+document.addEventListener("keydown", e => {
+  if (cur() !== "edit" || e.target.closest("input, textarea, select, [contenteditable=true]") || $(".modal.on")) return;
+  const o = selOv(), step = e.shiftKey ? 10 : 1, move = {ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step]}[e.key];
+  if (o && move){ e.preventDefault(); snapOnce(`nudge${o.id}`); shift(o, move[0] * ED.scale, move[1] * ED.scale); refreshOv(o); }
+  else if (o && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d"){ e.preventDefault(); if (!o.cover) duplicate(o); }
+  else if (o && e.key === "Delete") delOverlay(o.id);
+  else if (e.key === "Escape"){ S.ovSel = null; setTool(null); drawOverlays(); }
+  else if (e.key === "PageDown"){ e.preventDefault(); gotoPage(1); }
+  else if (e.key === "PageUp"){ e.preventDefault(); gotoPage(-1); }
+});
 
 /* signature pad */
 function sigOpen(){
@@ -606,33 +944,74 @@ function stampOpts(){
     small: $("#optSmall").checked, flatten: $("#optFlatten").checked,
   };
 }
+/* one of the 12 standard faces, embedded when first used */
+async function faceOf(out, fonts, o){
+  const base = FONTS[o.font || "helv"][1], k = base === "TimesRoman" ? (o.bold ? (o.italic ? "TimesRomanBoldItalic" : "TimesRomanBold") : o.italic ? "TimesRomanItalic" : "TimesRoman")
+    : base + (o.bold ? "Bold" : "") + (o.italic ? "Oblique" : "");
+  return fonts[k] ||= await out.embedFont(L.StandardFonts[k]);
+}
 async function drawOv(out, page, o, fonts){
-  const th = o.theta * Math.PI / 180;
-  const rot = L.degrees(o.theta);
+  const th = o.theta * Math.PI / 180, rot = L.degrees(o.theta || 0), c = Math.cos(th), s = Math.sin(th);
+  const at = (x, y) => ({x: o.ax + x * c - y * s, y: o.ay + x * s + y * c});         // a spot inside the box, from its bottom-left corner
+  const col = o.color ? L.rgb(...hex2rgb(o.color)) : undefined, stroke = {borderColor: col, borderWidth: o.width || 1.5};
   if (o.type === "text"){
-    const font = o.tick ? fonts.zapf : o.bold ? fonts.bold : fonts.reg, lines = o.tick ? ["4"] : safeText(o.text).split("\n");
-    // the first baseline sits one ascent below the box's top edge (local axes turn with theta)
-    const up = o.h - o.size * 0.93;
-    const x = o.ax - Math.sin(th) * up, y = o.ay + Math.cos(th) * up;
-    page.drawText(lines.join("\n"), {x, y, size: o.size, font, color: L.rgb(...hex2rgb(o.color)), rotate: rot, lineHeight: o.size * 1.2});
+    if (o.cover) page.drawRectangle({x: o.cover.ax, y: o.cover.ay, width: o.cover.w, height: o.cover.h, rotate: L.degrees(o.cover.theta), color: L.rgb(...hex2rgb(o.cover.color)), borderWidth: 0});
+    let font, lines;
+    if (o.tick) [font, lines] = [fonts.zapf, [o.text]];
+    else {
+      const raw = String(o.text ?? "").replace(/\r/g, "");
+      const uni = safeText(raw) !== raw.replace(/✓/g, "X") || raw.includes("✓") ? await uniFont(out, fonts) : null;   // letters the standard fonts lack
+      font = uni || await faceOf(out, fonts, o); lines = (uni ? raw : safeText(raw)).split("\n");
+    }
+    const m = pad(o), up = o.h - m - o.size * 0.93;                                 // the first baseline: one ascent below the top edge
+    lines.forEach((t, i) => { if (!t.trim()) return;
+      page.drawText(t, {...at(o.frame ? (o.w - font.widthOfTextAtSize(t, o.size)) / 2 : 0, up - i * o.size * 1.2), size: o.size, font, color: col, rotate: rot}); });
+    if (o.frame){
+      const k = o.size * 0.07, r = o.size * 0.18, W = o.w - k, H = o.h - k;
+      page.drawSvgPath(`M${r} 0 H${W - r} Q${W} 0 ${W} ${r} V${H - r} Q${W} ${H} ${W - r} ${H} H${r} Q0 ${H} 0 ${H - r} V${r} Q0 0 ${r} 0 Z`, {...at(k / 2, o.h - k / 2), rotate: rot, borderColor: col, borderWidth: k});
+    }
   } else if (o.type === "image"){
-    const bytes = await b64bytes(o.src.split(",", 2)[1]);
-    const img = o.src.startsWith("data:image/png") ? await out.embedPng(bytes) : await out.embedJpg(bytes);
+    const src = IMG.get(o.img); if (!src) return;
+    let img = fonts[`img${o.img}`];                                                  // the same picture on many pages goes in once
+    if (!img){ const bytes = await b64bytes(src.split(",", 2)[1]); img = fonts[`img${o.img}`] = src.startsWith("data:image/png") ? await out.embedPng(bytes) : await out.embedJpg(bytes); }
     page.drawImage(img, {x: o.ax, y: o.ay, width: o.w, height: o.h, rotate: rot});
   } else if (o.type === "cover" || o.type === "highlight"){
-    page.drawRectangle({x: o.ax, y: o.ay, width: o.w, height: o.h, rotate: rot, color: L.rgb(...hex2rgb(o.color)),
-                        opacity: o.type === "highlight" ? (o.opacity ?? 0.4) : 1, borderWidth: 0});
+    page.drawRectangle({x: o.ax, y: o.ay, width: o.w, height: o.h, rotate: rot, color: col, opacity: o.type === "highlight" ? (o.opacity ?? 0.4) : 1, borderWidth: 0,
+                        blendMode: o.type === "highlight" ? L.BlendMode?.Multiply : undefined});
+  } else if (o.type === "underline" || o.type === "strike"){
+    const y = o.type === "underline" ? (o.width || 1.5) / 2 : o.h * 0.46;
+    page.drawLine({start: at(0, y), end: at(o.w, y), thickness: o.width || 1.5, color: col});
   } else if (o.type === "box"){
-    page.drawRectangle({x: o.ax, y: o.ay, width: o.w, height: o.h, rotate: rot, borderColor: L.rgb(...hex2rgb(o.color)), borderWidth: o.width || 1.5});
+    const k = stroke.borderWidth;                                                    // the line runs inside the box, as on screen
+    page.drawRectangle({...at(k / 2, k / 2), width: Math.max(0.1, o.w - k), height: Math.max(0.1, o.h - k), rotate: rot, ...stroke});
+  } else if (o.type === "ellipse"){
+    const k = stroke.borderWidth;
+    page.drawEllipse({...at(o.w / 2, o.h / 2), xScale: Math.max(0.1, (o.w - k) / 2), yScale: Math.max(0.1, (o.h - k) / 2), rotate: rot, ...stroke});
+  } else if (INK.has(o.type)){
+    page.drawSvgPath(pathOf(o.pts.map(([x, y]) => [x, -y]), o.type, o.width), {x: 0, y: 0, ...stroke, borderLineCap: L.LineCapStyle.Round});
+  } else if (o.type === "note"){
+    const k = [at(0, 0), at(o.w, 0), at(o.w, o.h), at(0, o.h)], xs = k.map(q => q.x), ys = k.map(q => q.y), ctx = out.context;
+    // how the icon looks, for readers that don't draw their own
+    const look = ctx.register(ctx.stream(`${hex2rgb(o.color).map(v => v.toFixed(3)).join(" ")} rg 0.25 G 1 w 1 1 18 18 re B 5 13.5 m 15 13.5 l 5 10 m 15 10 l 5 6.5 m 12 6.5 l S`,
+      {Type: "XObject", Subtype: "Form", BBox: [0, 0, 20, 20]}));
+    page.node.addAnnot(ctx.register(ctx.obj({Type: "Annot", Subtype: "Text", Rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
+      Contents: L.PDFHexString.fromText(o.text || ""), Name: "Comment", C: hex2rgb(o.color), F: 28, Open: false, AP: {N: look}})));
   }
 }
 /* text placed upright on a page shown at `angle`, at a spot given as fractions of what is seen */
-function seenPoint(page, fx, fy){
-  const {width: w, height: h} = page.getSize(), r = page.getRotation().angle % 360;
-  const W = r % 180 ? h : w, H = r % 180 ? w : h, sx = fx * W, sy = fy * H;    // seen: from bottom-left, y up
-  return r === 0 ? [sx, sy] : r === 90 ? [w - sy, sx] : r === 180 ? [w - sx, h - sy] : [sy, h - sx];
+function seenBox(page){
+  const a = page.getMediaBox(), b = page.getCropBox(), x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+  const w = Math.min(a.x + a.width, b.x + b.width) - x, h = Math.min(a.y + a.height, b.y + b.height) - y;
+  return w > 0 && h > 0 ? {x, y, w, h} : {x: a.x, y: a.y, w: a.width, h: a.height};
 }
-function seenSize(page){ const {width: w, height: h} = page.getSize(), r = page.getRotation().angle % 360; return r % 180 ? [h, w] : [w, h]; }
+const seenTurn = page => ((page.getRotation().angle % 360) + 360) % 360;
+function seenPoint(page, fx, fy){
+  const {x, y, w, h} = seenBox(page), r = seenTurn(page);
+  const W = r % 180 ? h : w, H = r % 180 ? w : h, sx = fx * W, sy = fy * H;    // seen: from bottom-left, y up
+  const [px, py] = r === 0 ? [sx, sy] : r === 90 ? [w - sy, sx] : r === 180 ? [w - sx, h - sy] : [sy, h - sx];
+  return [x + px, y + py];
+}
+function seenSize(page){ const {w, h} = seenBox(page); return seenTurn(page) % 180 ? [h, w] : [w, h]; }
 function drawSeen(page, text, fx, fy, align, size, font, color, opacity = 1){
   const t = safeText(text), tw = font.widthOfTextAtSize(t, size), [W] = seenSize(page);
   const dx = align === "c" ? -tw / 2 : align === "r" ? -tw : 0;
@@ -711,6 +1090,7 @@ async function build(pages, opts){
     if (p.rot) page.setRotation(L.degrees((page.getRotation().angle + p.rot) % 360));
     if (p.ocr && !burns(p)){ const r = S.ocrCache.get(`${p.doc}:${p.index}`); if (r) await drawOcrLayer(out, page, r.lines.flat(), fonts); }
     for (const o of p.ov) await drawOv(out, page, o, fonts);
+    if (p.crop) page.setCropBox(p.crop[0], p.crop[1], p.crop[2] - p.crop[0], p.crop[3] - p.crop[1]);
   }
   const all = out.getPages(), n = all.length, pick = parseRanges(opts.range, n);
   const today = new Date().toLocaleDateString(), file = (docOf(pages.find(p => !p.blank)?.doc)?.name || "").replace(/\.pdf$/i, "");
@@ -764,6 +1144,7 @@ async function saveDoc(pages, why, name){
     const path = await saveFile(bytes, {filename: `${base}.pdf`, folder: outFolder(), types: ["PDF (*.pdf)"], ask: true});
     const red = S.redactRead ? ` (${S.redactRead} redacted page${S.redactRead === 1 ? "" : "s"} read back with OCR)` : "",
           miss = S.redactUnread ? ` (${S.redactUnread} redacted page${S.redactUnread === 1 ? "" : "s"} could not be read back — not searchable)` : "";
+    if (path && pages.length === S.pages.length) S.changed = false;
     if (path) say(`Saved ${pages.length} page${pages.length === 1 ? "" : "s"} — ${human(bytes.length)}${red}${miss} — ${path}`, "ok");
     return path;
   } catch (e){ say(`Not saved: ${e.message || e}`, "err"); return null; }
@@ -829,6 +1210,7 @@ async function drawForm(){
   }
   box.innerHTML = rows.length ? `<div class="lbl" style="margin:6px 0">Form fields</div>${rows.join("")}` : "";
 }
+$("#formBox").addEventListener("input", () => { S.changed = true; });
 async function applyForm(){
   for (const el of $$("#formBox [data-fd]")){
     const d = docOf(el.dataset.fd); if (!d) continue;
@@ -864,6 +1246,7 @@ async function imagesToPdf(paths){
     }
     const bytes = await out.save();
     const n = await openBytes({bytes, name: `images_${new Date().toISOString().slice(0, 10)}.pdf`}, "");
+    S.changed = true;
     drawDocs(); drawGrid(); show("pages");
     say(`${n} image page${n === 1 ? "" : "s"} on the board — Save PDF writes them.`, "ok");
   } catch (e){ say(`Could not make the PDF: ${e.message || e}`, "err"); }
@@ -1153,5 +1536,7 @@ $("#sqExport").onclick = async () => {
 };
 
 /* ---------------- start ---------------- */
-window.pdfApp = {scanFolders, openPaths, addFolder, ocrInfo, ocrPage, uniFontBytes, state: S, build, show, act, stampOpts, saveDoc, pageLines, imagesToPdf};
+/* asked when the window is about to close */
+const unsaved = () => ({changed: S.changed && S.pages.length > 0, writing: S.busy, pages: S.pages.length, edited: S.pages.filter(p => p.ov.length || p.crop).length});
+window.pdfApp = {unsaved, saveAll: () => saveDoc(S.pages, "save"), openEditor, setTool, runsOf, IMG, copyTo, scanFolders, openPaths, addFolder, ocrInfo, ocrPage, uniFontBytes, state: S, build, show, act, stampOpts, saveDoc, pageLines, imagesToPdf};
 drawGrid(); scanFolders(); ocrInfo();

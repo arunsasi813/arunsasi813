@@ -134,6 +134,40 @@ def _js(fn: str, payload) -> None:
         pass
 
 
+# ---- closing the window (closing.py) ----
+
+def _stop_work() -> None:
+    """Stop the running job and its worker, so closing the window ends the program."""
+    _CANCEL.set()
+    p = _CHILD["proc"]
+    if p is None:
+        return
+    p.join(timeout=2.0)              # long enough to reach a point where it cleans up after itself
+    try:
+        if p.is_alive():
+            p.terminate()
+    except Exception:  # noqa: BLE001 — it ended by itself meanwhile
+        pass
+
+
+def _destroy_window() -> None:
+    w = _win()
+    if w is not None:
+        w.destroy()
+
+
+_CLOSER = None
+
+
+def _closer():
+    global _CLOSER
+    if _CLOSER is None:
+        import closing
+        _CLOSER = closing.CloseGuard(ask=lambda p: _js("onCloseAsk", p), destroy=_destroy_window, stop_work=_stop_work,
+                                     work=lambda: _CHILD["kind"] or ("run" if _BUSY.is_set() else ""), log=_log)
+    return _CLOSER
+
+
 def _brief(exc: Exception) -> str:
     try:
         return _m()[0].brief(exc)
@@ -905,6 +939,18 @@ class Api:
         return prefs.save(p or {})
 
     @guard
+    def close_heard(self) -> dict:
+        """The page has the question about closing: no need for the native one."""
+        _closer().heard()
+        return {"ok": True}
+
+    @guard
+    def close_now(self) -> dict:
+        """Close the window; whatever still runs is stopped."""
+        _closer().close()
+        return {"ok": True}
+
+    @guard
     def autosave_put(self, p: dict) -> dict:
         import prefs
         return prefs.autosave_put(p or {})
@@ -1592,6 +1638,70 @@ def selftest(out: str) -> int:
     return 0 if all(checks.values()) else 1
 
 
+class _WindowCheck:
+    """`--selftest-window out.json`: opens the real window, changes the setup, clicks its
+    X, and sees that it stays open and asks; "Keep working" keeps it, a second X and
+    "Close without saving" ends it. Run on Windows by the build (it needs a desktop)."""
+
+    def __init__(self, out: str):
+        self.out, self.steps, self.error, self.done = Path(out), {}, "", False
+        self.t0 = time.monotonic()
+
+    def _until(self, name: str, js: str, seconds: float = 30) -> bool:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                if _WINDOW.evaluate_js(js):
+                    self.steps[name] = True
+                    return True
+            except Exception as e:  # noqa: BLE001 — the page is still loading
+                self.error = f"{type(e).__name__}: {e}"
+            time.sleep(0.25)
+        self.steps[name] = False
+        return False
+
+    def _click_x(self) -> None:
+        """What a click on the X sends the window: WM_CLOSE."""
+        import ctypes
+        hwnd = ctypes.windll.user32.FindWindowW(None, TITLE)
+        ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+
+    def go(self) -> None:
+        shown = "document.querySelector('#closeDlg').classList.contains('on')"
+        try:
+            if not _WINDOW.events.loaded.wait(90):
+                raise RuntimeError("the page did not load")
+            self._until("the page is ready", "window.CLOSE_READY === true", 60)
+            _WINDOW.evaluate_js("S.output.folder = 'C:/colsift-window-check'; 1")
+            self._click_x()
+            self._until("X asks first", shown)
+            _WINDOW.evaluate_js("document.querySelector('#clStay').click(); 1")
+            self._until("Keep working closes the question", f"!{shown}")
+            time.sleep(1.0)
+            self._until("and the window is still here", "1 + 1 === 2", 5)
+            self._click_x()
+            self._until("X asks again", shown)
+            self.done = True
+            _WINDOW.evaluate_js("document.querySelector('#clDrop').click(); 1")
+            time.sleep(20)
+            self.done, self.error = False, "the window did not close"
+        except Exception as e:  # noqa: BLE001 — reported as a failed check
+            if not self.done:
+                self.error = f"{type(e).__name__}: {e}"
+        self.finish()
+        os._exit(1)
+
+    def finish(self) -> int:
+        ok = self.done and len(self.steps) == 5 and all(self.steps.values())
+        self.out.write_text(json.dumps({"ok": ok, "steps": {**self.steps, "Close without saving ends it": self.done},
+                                        "error": "" if ok else self.error, "seconds": round(time.monotonic() - self.t0, 1)},
+                                       indent=1), encoding="utf-8")
+        return 0 if ok else 1
+
+
+TITLE = "ColSift — column extractor"
+
+
 def main() -> None:
     global _WINDOW
     # First reads of several workbooks run in worker processes (see engine.prepare).
@@ -1611,7 +1721,7 @@ def main() -> None:
     threading.Thread(target=_load_modules, daemon=True).start()
     webview = _webview()
     _WINDOW = webview.create_window(
-        "ColSift — column extractor",
+        TITLE,
         str(UI),
         js_api=Api(),
         width=1440,
@@ -1619,7 +1729,23 @@ def main() -> None:
         min_size=(1040, 660),
         background_color="#172026",
     )
+    try:
+        _WINDOW.events.closing += _closer().on_closing
+    except Exception as e:  # noqa: BLE001 — an older pywebview: the window closes without asking
+        _log(f"no closing event: {e}")
+    check = None
+    if "--selftest-window" in sys.argv:
+        i = sys.argv.index("--selftest-window")
+        check = _WindowCheck(sys.argv[i + 1] if len(sys.argv) > i + 1 else "colsift-window.json")
+        threading.Thread(target=check.go, daemon=True).start()
     webview.start(debug=bool(os.environ.get("COLSIFT_DEBUG")))
+    code = check.finish() if check is not None else 0
+    _stop_work()
+    import multiprocessing as mp
+    for p in mp.active_children():          # readers of several workbooks at once
+        p.terminate()
+    # a call the page made may still be on a thread of its own; nobody is left to answer it
+    os._exit(code)
 
 
 if __name__ == "__main__":

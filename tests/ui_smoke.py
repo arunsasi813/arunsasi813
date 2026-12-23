@@ -1075,6 +1075,212 @@ def pdf_module(ui: UI, d: dict) -> None:
     fr.locator("#status.ok:has-text('2 hits saved')").wait_for(timeout=30000)
 
 
+def pdf_editor(ui: UI, d: dict) -> None:
+    """The page editor: found from the toolbar, changes words already on the page, marks,
+    draws, stamps every page, crops; undo and redo; and the saved PDF says the same."""
+    page = ui.page
+    new_setup(ui)
+    src = d["jan"].parent / "pdf_edit"
+    src.mkdir(exist_ok=True)
+    make_pdfs(src)
+    out = d["out"] / "pdf_edit"
+    out.mkdir(parents=True, exist_ok=True)
+    ui.js(f"setFolders({json.dumps([str(src)])}); refreshFiles(); S.output.folder = {json.dumps(str(out))}")
+    ui.tab("pdf")
+    page.wait_for_selector("#pdfFrame", state="visible", timeout=30000)
+    fr = page.frame_locator("#pdfFrame")
+    app = "document.querySelector('#pdfFrame').contentWindow.pdfApp"
+    page.wait_for_function(f"{app}")
+    ui.answers[:] = []
+    ui.js(f"{app}.state.docs.length && document.querySelector('#pdfFrame').contentDocument.querySelector('#clearBtn').click()")
+    # nothing open: the tools are on show, with a way to open a PDF
+    fr.locator(".tab[data-v=edit]").click()
+    fr.locator("#edOpen").wait_for()
+    assert fr.locator("#edTools [data-t]").count() == 21 and fr.locator("#edTools [data-t=edittext]").is_visible()
+    ui.js(f"{app}.openPaths([{json.dumps(str(src / 'statement.pdf'))}])")
+    page.wait_for_function(f"{app}.state.pages.length === 3")
+    assert ui.js(f"{app}.unsaved().changed") is False, "opening is not a change"
+    fr.locator(".tab[data-v=pages]").click()
+    fr.locator("#tbPages [data-a=edit]").click()
+    fr.locator("#layer").wait_for()
+    ov = lambda: ui.js(f"{app}.state.pages.find(p => p.id === {app}.state.edit).ov.map(o => o.type + ':' + (o.text || ''))")  # noqa: E731
+    tool = lambda t: fr.locator(f"#edTools [data-t={t}]").click()  # noqa: E731
+
+    def drag(x0, y0, x1, y1, shift=False):
+        b = fr.locator("#layer").bounding_box()
+        k = b["width"] / 595.28                      # in points from the top left corner
+        page.mouse.move(b["x"] + x0 * k, b["y"] + y0 * k)
+        page.mouse.down()
+        if shift:
+            page.keyboard.down("Shift")
+        page.mouse.move(b["x"] + (x0 + x1) / 2 * k, b["y"] + (y0 + y1) / 2 * k + 6, steps=4)
+        page.mouse.move(b["x"] + x1 * k, b["y"] + y1 * k, steps=4)
+        page.mouse.up()
+        if shift:
+            page.keyboard.up("Shift")
+        page.wait_for_timeout(120)
+
+    # change words already on the page
+    tool("edittext")
+    fr.locator("#layer .run").nth(5).wait_for()
+    runs = ui.js(f"{app}.runsOf({app}.state.pages[0]).then(r => r.map(x => x.s))")
+    assert runs[:4] == ["Statement page 1", "2026-01-01", "1761000000", "100.00"] and len(runs) >= 31, runs
+    ui.shot("pdf_edit_text")
+    fr.locator("#edBar [data-z=page]").click()
+    page.wait_for_timeout(300)
+    fr.locator("#layer .run").first.click()
+    fr.locator("#layer [contenteditable=true]").wait_for()
+    page.keyboard.type("Statement of March")
+    page.keyboard.press("Escape")
+    page.wait_for_function(f"{app}.state.pages[0].ov[0].text === 'Statement of March'")
+    assert "hidden, not removed" in fr.locator("#ovProps").inner_text()
+    assert ui.js(f"{app}.state.pages[0].ov[0].cover.color") == "#ffffff"
+    # clicked and left alone: nothing is added
+    fr.locator("#layer .run").nth(3).click()
+    fr.locator("#layer [contenteditable=true]").wait_for()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(150)
+    assert ov() == ["text:Statement of March"], ov()
+    # marks sit on the lines they are dragged over: two lines, two highlights
+    tool("highlight")
+    drag(155, 92, 240, 122)
+    marks = ui.js(f"{app}.state.pages[0].ov.slice(1).map(o => [Math.round(o.ax), Math.round(o.w), Math.round(o.h)])")
+    assert len(marks) == 2 and marks[0][0] in range(157, 161) and marks[0][2] == 12, marks
+    tool("underline")
+    drag(45, 135, 110, 142)
+    tool("strike")
+    drag(45, 153, 110, 160)
+    # drawing
+    tool("pen")
+    drag(300, 300, 420, 340)
+    tool("arrow")
+    drag(450, 420, 350, 424, shift=True)
+    tool("box")
+    drag(320, 480, 420, 520)
+    tool("ellipse")
+    drag(440, 480, 540, 520)
+    tool("note")
+    b = fr.locator("#layer").bounding_box()
+    page.mouse.click(b["x"] + b["width"] * 0.8, b["y"] + b["height"] * 0.06)
+    page.keyboard.type("Ask the bank")
+    for t, x in (("check", 0.1), ("cross", 0.2)):
+        tool(t)
+        page.mouse.click(b["x"] + b["width"] * x, b["y"] + b["height"] * 0.7)
+        page.wait_for_timeout(120)
+    assert ov()[3:] == ["underline:", "strike:", "pen:", "arrow:", "box:", "ellipse:", "note:Ask the bank", "text:✔", "text:✘"], ov()
+    ends = ui.js(f"{app}.state.pages[0].ov.find(o => o.type === 'arrow').pts.map(p => p[1])")
+    assert abs(ends[0] - ends[1]) < 0.01, "Shift keeps it level"
+    # a stamp, on every page
+    tool("stamp")
+    fr.locator("#stampDlg [data-stamp=PAID]").click()
+    fr.locator("#pCopyTo").fill("all")
+    fr.locator("#pCopy").click()
+    fr.locator("#status.ok:has-text('Copied to 2 more pages')").wait_for()
+    assert ui.js(f"{app}.state.pages.map(p => p.ov.filter(o => o.frame).length)") == [1, 1, 1]
+    ui.shot("pdf_editor")
+    # undo and redo
+    n = len(ov())
+    fr.locator("#edTools [data-e=undo]").click()
+    fr.locator("#edTools [data-e=undo]").click()
+    page.wait_for_function(f"{app}.state.pages[0].ov.length === {n - 1}")
+    fr.locator("#edTools [data-e=redo]").click()
+    fr.locator("#edTools [data-e=redo]").click()
+    page.wait_for_function(f"{app}.state.pages[0].ov.length === {n} && {app}.state.pages[2].ov.length === 1")
+    # the next page turned and cropped
+    fr.locator("#edNext").click()
+    fr.locator("#edInfo:has-text('Page 2 of 3')").wait_for()
+    tool("crop")
+    drag(30, 20, 400, 400)
+    crop = ui.js(f"{app}.state.pages[1].crop.map(Math.round)")
+    assert abs(crop[0] - 30) <= 1 and abs(crop[2] - 400) <= 1 and abs(crop[3] - (841.89 - 20)) <= 1, crop
+    assert ui.js(f"{app}.unsaved()") == {"changed": True, "writing": False, "pages": 3, "edited": 3}
+    fr.locator("#saveAll").click()
+    fr.locator("#status.ok:has-text('Saved 3 pages')").wait_for(timeout=30000)
+    assert ui.js(f"{app}.unsaved().changed") is False
+    saved = fr.locator("#status").inner_text().split(" — ")[-1]
+    ui.js(f"{app}.openPaths([{json.dumps(saved)}])")
+    page.wait_for_function(f"{app}.state.pages.length === 6")
+    got = ui.js(f"""(async () => {{ const d = {app}.state.docs.at(-1), out = [];
+        for (let n = 1; n <= 3; n++){{ const pg = await d.js.getPage(n), tc = await pg.getTextContent(), an = await pg.getAnnotations();
+          out.push({{text: tc.items.map(i => i.str).join('|'), view: pg.view.map(Math.round), notes: an.map(a => a.contentsObj?.str || a.contents)}}); }}
+        return out; }})()""")
+    assert "Statement of March" in got[0]["text"] and ["PAID" in g["text"] for g in got] == [True, False, True], got   # page 2's stamp is outside its crop
+    assert "|4|" in got[0]["text"] and "|8|" in got[0]["text"], got[0]    # tick and cross, as the symbol font numbers them
+    assert got[0]["notes"] == ["Ask the bank"] and got[1]["view"] == crop, got
+    ui.js(f"{app}.openEditor({app}.state.pages[3].id)")
+    page.wait_for_timeout(600)
+    ui.shot("pdf_editor_saved")
+
+
+def closing_the_window(ui: UI, d: dict) -> None:
+    """A click on the X: closes at once with nothing to lose; otherwise says what would be
+    lost, and saves it, waits for the run, or leaves it. close_now is recorded, not done."""
+    page = ui.page
+    closed: list = []
+    page.route("**/api/close_now*", lambda r: (closed.append(1), r.fulfill(json={"ok": True})))
+    ask = lambda work="": ui.js(f"onCloseAsk({json.dumps({'work': work})})")  # noqa: E731
+    app = "document.querySelector('#pdfFrame').contentWindow.pdfApp"
+    ui.js(f"(() => {{ try {{ {app}.state.changed = false }} catch (e) {{}} }})()")
+    new_setup(ui)
+    ui.js("asMarkSaved()")
+    ask()
+    page.wait_for_timeout(200)
+    assert closed == [1] and not page.is_visible("#closeDlg"), "nothing to lose: no question"
+    # an unsaved, unnamed setup
+    ui.tab("out")
+    page.select_option("#outFormat", "parquet")
+    page.dispatch_event("#outFormat", "change")
+    ask()
+    page.wait_for_selector("#closeDlg.on")
+    assert "has not been saved" in page.inner_text("#clWhat") and page.is_visible("#clName") and not page.is_visible("#clLater")
+    ui.shot("closing")
+    page.keyboard.press("Escape")
+    assert not page.is_visible("#closeDlg") and closed == [1]
+    # a run still going: it can be waited for
+    ask("Convert to Parquet")
+    page.wait_for_selector("#clWhat:has-text('Convert to Parquet is still going')")
+    assert page.inner_text("#clDrop") == "Stop it and close" and not page.is_visible("#clSave")
+    page.click("#clLater")
+    page.wait_for_selector("#closeDlg.on", timeout=8000)      # finished; the setup is still unsaved
+    assert "still going" not in page.inner_text("#clWhat")
+    # save and close, under a name; an existing one needs a second click
+    page.fill("#clName", "Closing test")
+    page.click("#clSave")
+    page.wait_for_function("document.querySelector('#clSaid').textContent.startsWith('Saved')")
+    page.wait_for_timeout(200)
+    assert closed == [1, 1] and "Closing test" in ui.js("[...document.querySelectorAll('#profileList option')].map(o => o.value)")
+    page.click("#clStay")
+    # changes to a saved setup and to a PDF, both named
+    page.select_option("#outFormat", "csv")
+    page.dispatch_event("#outFormat", "change")
+    has_pdf = ui.js("PDF_LOADED")
+    if has_pdf:
+        ui.js(f"{app}.state.pages.length && ({app}.state.changed = true)")
+    ask()
+    page.wait_for_selector("#clWhat:has-text('“Closing test” has changes')")
+    assert not page.is_visible("#clName")
+    if has_pdf and ui.js(f"{app}.state.pages.length"):
+        assert "PDF module has changes" in page.inner_text("#clWhat") and page.inner_text("#clSave") == "Save both and close"
+    page.click("#clDrop")
+    page.wait_for_timeout(300)
+    assert closed == [1, 1, 1]
+    auto = json.loads((Path(os.environ["COLSIFT_PROFILES"]) / "app" / "autosave.json").read_text())
+    assert auto["saved"] is False and auto["setup"]["output"]["format"] == "csv", "offered back next time"
+    page.click("#clStay")
+    # the setting
+    ui.js("CL.when = 'never'")
+    ask()
+    page.wait_for_timeout(200)
+    assert len(closed) == 4 and not page.is_visible("#closeDlg")
+    ui.js("CL.when = 'always'; asMarkSaved()")
+    ui.js(f"(() => {{ try {{ {app}.state.changed = false }} catch (e) {{}} }})()")
+    ask()
+    page.wait_for_selector("#clWhat:has-text('Everything is saved')")
+    page.click("#clStay")
+    ui.js("CL.when = 'unsaved'")
+    page.unroute("**/api/close_now*")
+
+
 def scheduled_runs(ui: UI, d: dict) -> None:
     """Schedule a saved setup, start it with Run now (the dev server runs `app.py --run`
     with no window, as Task Scheduler would), see the run, its file and its log."""
@@ -1217,7 +1423,8 @@ def settings_and_recovery(ui: UI, d: dict) -> None:
 SECTIONS = {"folders": folders_and_loading, "dash": overview_dashboard, "dups": duplicates_across_files,
             "params": parameters, "checks": run_checks, "data": parquet_and_lookup, "studio": studio_visual,
             "basics": dashboard_basics, "formulas": formula_helper, "datamod": data_module, "cmpsql": compare_and_sql, "pdf": pdf_module,
-            "sched": scheduled_runs, "prefs": settings_and_recovery}
+            "sched": scheduled_runs, "prefs": settings_and_recovery,
+            "pdfedit": pdf_editor, "closing": closing_the_window}
 
 
 def main() -> int:

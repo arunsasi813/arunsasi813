@@ -483,6 +483,11 @@ table.sct a{color:var(--teal-2)}
 .prrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0;font-size:12px}
 .prcheck{display:flex;gap:8px;align-items:flex-start;margin:7px 0;font-size:12px;line-height:1.45;cursor:pointer}
 .prcheck input{margin-top:2px;flex:none}
+#closeDlg{z-index:95}
+#closeDlg .box{width:min(560px,94vw)}
+.cllist{list-style:none;margin:0 0 4px;padding:0}
+.cllist li{padding:8px 10px;border:1px solid var(--line);border-left:3px solid var(--amber,#b7791f);border-radius:4px;margin-bottom:6px;font-size:12.5px;line-height:1.5}
+.cllist li small{display:block;color:var(--muted);font-size:11.5px}
 table.sct.about td:first-child{color:var(--muted);white-space:nowrap;width:1%}
 table.sct.about td{word-break:break-all}
 .cpal{position:fixed;inset:0;background:rgba(14,20,24,.32);display:none;align-items:flex-start;justify-content:center;z-index:60;padding-top:12vh}
@@ -1319,6 +1324,19 @@ table.matrix tr.unas td.fn{color:var(--faint)}
   <input type="text" id="cpQ" placeholder="Go to a tab, run an action, load a setup…" autocomplete="off" spellcheck="false">
   <ul id="cpList" role="listbox"></ul>
 </div></div>
+<div class="modal" id="closeDlg"><div class="box" role="alertdialog" aria-labelledby="clTitle" aria-describedby="clWhat">
+  <header><h3 id="clTitle">Close ColSift?</h3></header>
+  <div class="mbody" style="padding:12px 14px 14px">
+    <ul class="cllist" id="clWhat"></ul>
+    <div class="prrow" id="clNameRow" style="display:none"><label class="lbl" for="clName" style="min-width:0">Save the setup as</label><input type="text" id="clName" style="flex:1;min-width:180px"></div>
+    <p class="hint" id="clSaid" style="margin:2px 0 0;min-height:16px" role="status"></p>
+    <div class="prrow" style="justify-content:flex-end;margin:8px 0 0">
+      <button class="btn" id="clStay">Keep working</button>
+      <button class="btn" id="clDrop">Close without saving</button>
+      <button class="btn pri" id="clLater">Close when it finishes</button>
+      <button class="btn pri" id="clSave">Save and close</button></div>
+  </div>
+</div></div>
 <div class="modal" id="prefs"><div class="box" style="width:min(780px,94vw)">
   <header><h3>Settings</h3><button class="btn sm" id="prClose">Close</button></header>
   <div class="mbody" style="padding:12px 14px 16px">
@@ -1327,13 +1345,16 @@ table.matrix tr.unas td.fn{color:var(--faint)}
     <div class="prperf" id="prPerf">
       <label><input type="radio" name="prPerf" value="auto"><span><b>Automatic</b><small id="prAutoSays">Chosen for this PC's memory.</small></span></label>
       <label><input type="radio" name="prPerf" value="low"><span><b>Low memory</b><small>4–8 GB PCs, or when other programs need the memory. Smallest pieces, one block at a time.</small></span></label>
-      <label><input type="radio" name="prPerf" value="balanced"><span><b>Balanced</b><small>8–16 GB. Measured: 6 million rows compared in about 430 MB.</small></span></label>
+      <label><input type="radio" name="prPerf" value="balanced"><span><b>Balanced</b><small>8–16 GB. Measured: two files of 1.5 million rows compared in about 400 MB.</small></span></label>
       <label><input type="radio" name="prPerf" value="fast"><span><b>Fast</b><small>16 GB or more. Bigger pieces and more of them at once.</small></span></label>
     </div>
     <div class="prrow"><label class="lbl" style="min-width:0">Processors to use</label><select id="prThreads"></select><span class="hint" id="prThreadsSays" style="margin:0"></span></div>
     <h4 class="sch">Safety</h4>
     <label class="prcheck"><input type="checkbox" id="prGuard"> <span><b>Memory guard</b> — stop a big job when the PC is about to run out of memory, and say why, instead of letting Windows slow to a crawl or end it. Nothing finished is replaced.</span></label>
     <label class="prcheck"><input type="checkbox" id="prAutosave"> <span><b>Autosave</b> the open setup every 30 seconds — if ColSift closes before it is saved, the changes are offered back the next time it opens.</span></label>
+    <div class="prrow" style="margin-top:8px"><label class="lbl" for="prAsk" style="min-width:0">Before closing, ask</label><select id="prAsk">
+      <option value="unsaved">when something would be lost</option><option value="always">always</option><option value="never">never</option></select>
+      <span class="hint" style="margin:0">— an unsaved setup, pages edited in the PDF module, a run still going.</span></div>
     <h4 class="sch">Cache</h4>
     <div class="prrow"><span id="prCache"></span><label class="lbl" style="min-width:0;margin-left:auto">Keep at most</label><input type="number" id="prCacheGb" min="0.5" max="1000" step="0.5" style="width:76px"> GB
       <button class="btn sm" id="prCacheClear" title="Delete every cached copy — the next read of each file is a first read again">Clear the cache</button></div>
@@ -3841,6 +3862,7 @@ async function prOpen(){
   $("#prThreadsSays").textContent = "Fewer keeps the PC responsive for other work during a big run.";
   $("#prGuard").checked = !!st.memory_guard;
   $("#prAutosave").checked = !!st.autosave;
+  $("#prAsk").value = st.confirm_close || "unsaved";
   $("#prCacheGb").value = st.cache_gb;
   $("#prCache").textContent = r.cache?.dir ? `In use: ${r.cache.size_h || "0 B"} · ${r.cache.entries || 0} files` : "The cache is off.";
   $("#prSaid").textContent = `In force: ${r.labels[r.profile]}.`;
@@ -3853,9 +3875,9 @@ $("#prefs").addEventListener("click", e => { if (e.target.id === "prefs") $("#pr
 $("#prSave").onclick = async () => {
   const r = await api().settings_save({performance: ($$("#prPerf input").find(x => x.checked) || {}).value || "auto",
     threads: +$("#prThreads").value || 0, memory_guard: $("#prGuard").checked, autosave: $("#prAutosave").checked,
-    cache_gb: +$("#prCacheGb").value || 10});
+    confirm_close: $("#prAsk").value, cache_gb: +$("#prCacheGb").value || 10});
   if (!r?.ok){ say(r?.error || "Not saved.", "err"); return; }
-  AS.on = !!r.settings.autosave;
+  AS.on = !!r.settings.autosave; CL.when = r.settings.confirm_close || "unsaved";
   $("#prSaid").textContent = `Saved — ${PR.data?.labels?.[r.profile] || r.profile} in force.`;
   say(`Settings saved — ${PR.data?.labels?.[r.profile] || r.profile}.`, "ok");
 };
@@ -3907,6 +3929,97 @@ async function asRecover(){
   };
   $("#recDrop").onclick = async () => { bar.style.display = "none"; await api().autosave_clear(); };
 }
+
+/* ---------------- closing the window ----------------
+   closing.py holds the window's X back and calls onCloseAsk. With nothing to lose the
+   answer is "close" straight away; otherwise the question says what would be lost. */
+const CL = {when: "unsaved", work: "", timer: null, risks: []};
+const pdfApp = () => { try { return PDF_LOADED ? $("#pdfFrame").contentWindow.pdfApp : null; } catch (e) { return null; } };
+function closeRisks(work){
+  const out = [], pdf = pdfApp(), p = pdf?.unsaved?.();
+  if (!work && S.busy) work = "A run";
+  if (!work && p?.writing) work = "A PDF";
+  if (work) out.push({k: "work", html: `<b>${esc(work)} is still going.</b><small>Closing stops it. The file it is writing is not finished; files already finished stay.</small>`});
+  const j = asJSON();
+  if (AS.saved != null && j && j !== AS.saved){
+    const name = WS.name || $("#profileName").value.trim();
+    out.push({k: "setup", name, html: `<b>${name ? `The setup “${esc(name)}” has changes that are not saved.` : "This setup has not been saved."}</b>
+      <small>${AS.on ? "If you close without saving, your changes are offered back the next time ColSift opens." : "Autosave is off, so closing without saving loses them."}</small>`});
+  }
+  if (p?.changed) out.push({k: "pdf", html: `<b>The PDF module has changes that are not saved.</b>
+      <small>${p.pages} page${p.pages === 1 ? "" : "s"} on the board${p.edited ? `, ${p.edited} with something added` : ""}. These are not kept unless you save the PDF.</small>`});
+  return out;
+}
+async function closeForGood(){
+  if (CL.timer){ clearInterval(CL.timer); CL.timer = null; }
+  // the last changes, not only those of the 30-second autosave
+  const j = asJSON();
+  if (AS.on && j && AS.saved != null && j !== AS.saved)
+    try { await api().autosave_put({setup: JSON.parse(j), name: WS.name || $("#profileName").value.trim() || "", saved: false}); } catch (e) { /* close anyway */ }
+  await api().close_now();
+}
+window.onCloseAsk = async p => {
+  api().close_heard();
+  if (CL.when === "never") return closeForGood();
+  const risks = CL.risks = closeRisks(p?.work || "");
+  if (!risks.length && CL.when !== "always") return closeForGood();
+  const has = k => risks.find(r => r.k === k), work = has("work"), save = has("setup") || has("pdf");
+  $("#clWhat").innerHTML = risks.map(r => `<li data-k="${r.k}">${r.html}</li>`).join("") || `<li style="border-left-color:var(--teal)">Everything is saved.</li>`;
+  $("#clNameRow").style.display = !work && has("setup") && !has("setup").name ? "" : "none";
+  $("#clName").value = $("#clName").value || `Setup ${new Date().toLocaleDateString("en-CA")}`;
+  $("#clDrop").textContent = work ? "Stop it and close" : save ? "Close without saving" : "Close";
+  $("#clLater").style.display = work ? "" : "none";
+  $("#clSave").style.display = save && !work ? "" : "none";
+  $("#clSave").textContent = has("setup") && has("pdf") ? "Save both and close" : "Save and close";
+  $("#clSaid").textContent = "";
+  $("#closeDlg").classList.add("on"); $("#clStay").focus();
+};
+$("#clStay").onclick = () => {
+  $("#closeDlg").classList.remove("on");
+  if (CL.timer){ clearInterval(CL.timer); CL.timer = null; say("Staying open.", ""); }
+};
+$("#clDrop").onclick = () => { $("#clSaid").textContent = "Closing…"; closeForGood(); };
+$("#clLater").onclick = () => {
+  $("#closeDlg").classList.remove("on");
+  say("ColSift closes when this finishes. Click the window's X to change your mind.", "ok");
+  if (CL.timer) clearInterval(CL.timer);
+  let quiet = 0;
+  CL.timer = setInterval(async () => {
+    let m = null; try { m = await api().memory(); } catch (e) {}
+    // twice in a row: a run moves from one worker to the next
+    quiet = m && !m.worker_kind && !S.busy && !pdfApp()?.unsaved?.().writing ? quiet + 1 : 0;
+    if (quiet < 2 || !CL.timer) return;
+    clearInterval(CL.timer); CL.timer = null;
+    window.onCloseAsk({work: ""});
+  }, 1000);
+};
+$("#clSave").onclick = async () => {
+  const told = t => { $("#clSaid").textContent = t; }, has = k => CL.risks.find(r => r.k === k);
+  if (has("setup")){
+    let name = has("setup").name;
+    if (!name){
+      name = $("#clName").value.trim();
+      if (!name){ told("Give the setup a name first."); $("#clName").focus(); return; }
+      if ($$("#profileList option").some(o => o.value.toLowerCase() === name.toLowerCase()) && $("#clName").dataset.sure !== name){
+        $("#clName").dataset.sure = name;
+        told(`“${name}” already exists. Click again to replace it, or type another name.`); return;
+      }
+    }
+    told("Saving the setup…");
+    if (!await saveSetupAs(name)){ told("The setup was not saved, so ColSift stays open."); return; }
+    $("#profileName").value = name;
+  }
+  if (has("pdf")){
+    told("Where should the PDF go?");
+    if (!await pdfApp().saveAll()){ told("The PDF was not saved, so ColSift stays open."); return; }
+  }
+  told("Saved. Closing…");
+  closeForGood();
+};
+$("#closeDlg").addEventListener("keydown", e => {
+  if (e.key === "Escape"){ e.preventDefault(); e.stopPropagation(); $("#clStay").click(); }
+  if (e.key === "Enter" && e.target.id === "clName"){ e.preventDefault(); $("#clSave").click(); }
+});
 
 /* ---------------- scheduled runs ----------------
    Windows Task Scheduler starts ColSift.exe --run "<setup>" with no window; the run logs
@@ -5366,13 +5479,18 @@ async function refreshProfiles(){
     || `<option value="">none saved</option>`;
   drawGroupBar();
 }
+async function saveSetupAs(name){
+  WS.name = name;
+  const r = await api().save_profile({name, job: setupPayload()});
+  if (!r?.ok){ say(r?.error || "The setup was not saved.", "err"); return false; }
+  await refreshProfiles(); $("#profileList").value = r.name; asMarkSaved();
+  say(`Saved “${r.name}” — ${WS.groups.length} group${WS.groups.length === 1 ? "" : "s"}${WS.steps.length ? `, ${WS.steps.length} combine step${WS.steps.length === 1 ? "" : "s"}` : ""}.`, "ok");
+  return true;
+}
 $("#saveProfile").onclick = async () => {
   const name = $("#profileName").value.trim();
   if (!name){ say("Give the setup a name first.", "err"); return; }
-  WS.name = name;
-  const r = await api().save_profile({name, job: setupPayload()});
-  if (r?.ok){ await refreshProfiles(); $("#profileList").value = r.name; asMarkSaved();
-    say(`Saved “${r.name}” — ${WS.groups.length} group${WS.groups.length === 1 ? "" : "s"}${WS.steps.length ? `, ${WS.steps.length} combine step${WS.steps.length === 1 ? "" : "s"}` : ""}.`, "ok"); }
+  await saveSetupAs(name);
 };
 $("#loadProfile").onclick = async () => {
   const name = $("#profileList").value; if (!name) return;
@@ -5917,10 +6035,11 @@ window.addEventListener("pywebviewready", async () => {
   drawGroupBar(); drawOutputMode(); wsDraw();
   pollMem();
   checkNews(); setInterval(checkNews, 5 * 60 * 1000);
-  try { const st = await api().settings_get(); AS.on = st?.ok ? !!st.settings.autosave : true; } catch (e) { AS.on = true; }
+  try { const st = await api().settings_get(); AS.on = st?.ok ? !!st.settings.autosave : true; CL.when = st?.settings?.confirm_close || "unsaved"; } catch (e) { AS.on = true; }
   if (AS.on) await asRecover(); else AS.saved = AS.last = asJSON();
   setInterval(asTick, 30 * 1000);
   say("Choose a source folder to begin.");
+  window.CLOSE_READY = true;
 });
 
 document.addEventListener("keydown", e => {
