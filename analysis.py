@@ -131,6 +131,26 @@ def _need(col: str, columns: list[str]) -> str:
     return col
 
 
+DATE_KEYS = {
+    "year": lambda d: d.dt.year(),
+    "quarter": lambda d: d.dt.year() * 10 + d.dt.quarter(),
+    "month": lambda d: d.dt.year() * 100 + d.dt.month(),
+    "month_name": lambda d: d.dt.month(),
+    "week": lambda d: d.dt.iso_year() * 100 + d.dt.week(),
+    "day": lambda d: d.dt.year() * 10000 + d.dt.month().cast(pl.Int32) * 100 + d.dt.day(),
+    "weekday": lambda d: d.dt.weekday(),
+}
+DATE_LABELS = {
+    "year": lambda d: d.dt.year().cast(pl.String),
+    "quarter": lambda d: pl.concat_str([d.dt.year().cast(pl.String), pl.lit(" Q"), d.dt.quarter().cast(pl.String)]),
+    "month": lambda d: d.dt.strftime("%Y-%m"),
+    "month_name": lambda d: d.dt.strftime("%b"),
+    "week": lambda d: d.dt.strftime("%G-W%V"),
+    "day": lambda d: d.dt.strftime("%Y-%m-%d"),
+    "weekday": lambda d: d.dt.strftime("%a"),
+}
+
+
 def _field_exprs(f: dict, columns: list[str]) -> tuple[pl.Expr, pl.Expr, pl.Expr]:
     """(label, numeric sort key, text sort key) for one row or column field."""
     col = _need(str(f.get("column") or ""), columns)
@@ -157,22 +177,11 @@ def _field_exprs(f: dict, columns: list[str]) -> tuple[pl.Expr, pl.Expr, pl.Expr
         lab = pl.when(txt == "").then(pl.lit(blank)).otherwise(first)
         return lab, pl.lit(None, pl.Float64), lab
 
-    d = F.parse_date(raw, f.get("date_format"))
-    pieces = {
-        "year": (d.dt.year().cast(pl.String), d.dt.year()),
-        "quarter": (pl.concat_str([d.dt.year().cast(pl.String), pl.lit(" Q"), d.dt.quarter().cast(pl.String)]),
-                    d.dt.year() * 10 + d.dt.quarter()),
-        "month": (d.dt.strftime("%Y-%m"), d.dt.year() * 100 + d.dt.month()),
-        "month_name": (d.dt.strftime("%b"), d.dt.month()),
-        "week": (d.dt.strftime("%G-W%V"), d.dt.iso_year() * 100 + d.dt.week()),
-        "day": (d.dt.strftime("%Y-%m-%d"), d.dt.year() * 10000 + d.dt.month() * 100 + d.dt.day()),
-        "weekday": (d.dt.strftime("%a"), d.dt.weekday()),
-    }
-    if g not in pieces:
+    if g not in DATE_KEYS:
         raise AnalysisError(f"Unknown grouping “{g}”")
-    lab, key = pieces[g]
-    return (pl.when(d.is_null()).then(pl.lit(blank)).otherwise(lab),
-            key.cast(pl.Float64), pl.lit("").alias("t"))
+    d = F.parse_date(raw, f.get("date_format"))
+    return (pl.when(d.is_null()).then(pl.lit(blank)).otherwise(DATE_LABELS[g](d)),
+            DATE_KEYS[g](d).cast(pl.Float64), pl.lit("").alias("t"))
 
 
 def _value_exprs(v: dict, columns: list[str]) -> tuple[pl.Expr, pl.Expr]:
@@ -340,11 +349,24 @@ def facets(lf: pl.LazyFrame, field: dict, columns: list[str], limit: int = FACET
 def _level_lazy(lf: pl.LazyFrame, rfs: list[dict], cfs: list[dict], values: list[dict],
                 columns: list[str]) -> pl.LazyFrame:
     fields = rfs + cfs
-    pre, labels, keys, after = [], [], [], []
+    pre, labels, keys, after, dates, nums = [], [], [], [], [], []
     for i, f in enumerate(fields):
         lab, kn, kt = _field_exprs(f, columns)
+        g = f.get("group") or "none"
+        if g in DATE_KEYS:
+            # a date field: the date is read once per row and grouped by its number (202603);
+            # the label ("2026-03") is written once per group, from the group's first date
+            col = _need(str(f.get("column") or ""), columns)
+            dates.append(F.parse_date(pl.col(col), f.get("date_format")).alias(f"__d{i}"))
+            nums.append(DATE_KEYS[g](pl.col(f"__d{i}")).cast(pl.Int64).alias(f"__n{i}"))
+            labels.append(f"__n{i}")
+            keys.append(pl.first(f"__d{i}").alias(f"__d{i}"))
+            after += [pl.when(pl.col(f"__n{i}").is_null()).then(pl.lit(f.get("blank") or BLANK))
+                      .otherwise(DATE_LABELS[g](pl.col(f"__d{i}"))).alias(f"__l{i}"),
+                      pl.col(f"__n{i}").cast(pl.Float64).alias(f"__n{i}"), pl.lit("").alias(f"__t{i}")]
+            continue
         labels.append(f"__l{i}")
-        if (f.get("group") or "none") == "none":
+        if g == "none":
             # a plain field's sort keys come from its label (the trimmed text): worked out
             # once per group after grouping, not once per row
             pre.append(lab.alias(f"__l{i}"))
@@ -353,7 +375,8 @@ def _level_lazy(lf: pl.LazyFrame, rfs: list[dict], cfs: list[dict], values: list
             pre += [lab.alias(f"__l{i}"), kn.alias(f"__n{i}"), kt.alias(f"__t{i}")]
             keys += [pl.first(f"__n{i}").alias(f"__n{i}"), pl.first(f"__t{i}").alias(f"__t{i}")]
     aggs = [_agg_expr(v, columns).alias(f"__v{j}") for j, v in enumerate(values)]
-    base = lf.with_columns(pre) if pre else lf
+    base = lf.with_columns(dates).with_columns(nums) if dates else lf
+    base = base.with_columns(pre) if pre else base
     if not labels:
         return base.select(aggs)
     out = base.group_by(labels).agg(aggs + keys)

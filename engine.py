@@ -18,6 +18,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import zlib
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -1499,10 +1500,17 @@ def _type_probes(cols: list[str], tag: int | None = None, only: str = "", sample
         nn = v.is_not_null() & (v != "")
         probes.append(nn.sum().alias(f"n{i}"))
         if only in ("", "number"):
+            # each pattern is run only on the values that could match it (nulls elsewhere):
+            # whole numbers the integer cast can't settle, a leading 0, 12 characters or more
+            num = v.cast(pl.Float64, strict=False)
+            whole = pl.when(num.is_not_null() & ~v.str.contains_any([".", "e", "E", "+", "n", "N", "i", "I"])).then(True).otherwise(
+                pl.when(v.str.contains(",", literal=True)).then(v).str.contains(r"^-?[\d,]+$").fill_null(False))
+            zero = pl.when(v.str.starts_with("0") | v.str.starts_with("-0")).then(v)
+            long = pl.when(v.str.len_bytes() >= 12).then(v)
             probes += [(nn & F.clean_number(v).is_null()).sum().alias(f"x{i}"),
-                       (nn & ~v.str.contains(r"^-?[\d,]+$")).sum().alias(f"f{i}"),
-                       (nn & v.str.contains(r"^-?0\d[\d,]*(\.\d+)?$")).sum().alias(f"z{i}"),
-                       (nn & v.str.contains(r"^\d{12,}$")).sum().alias(f"L{i}")]
+                       (nn & ~whole).sum().alias(f"f{i}"),
+                       zero.str.contains(r"^-?0\d[\d,]*(\.\d+)?$").fill_null(False).sum().alias(f"z{i}"),
+                       long.str.contains(r"^\d{12,}$").fill_null(False).sum().alias(f"L{i}")]
         if only in ("", "date"):
             probes += [(nn & (F.parse_date(v).is_null() | ~v.str.contains(r"[/\-.A-Za-z]"))).sum().alias(f"d{i}"),
                        (nn & v.str.contains(r"[ T]\d{1,2}:\d{2}")).sum().alias(f"t{i}")]
@@ -1596,6 +1604,21 @@ def _remember_width(key: str, width: int) -> None:
             pass
 
 
+def _most_in_a_line(block: bytes, bsep: bytes) -> int:
+    """The most separators on any one line of `block`. Polars counts them on every core
+    (a line is one field: the "separator" is a control character the block doesn't have);
+    plain Python when it can't."""
+    odd = next((c for c in ("\x01", "\x02", "\x1f") if c.encode() not in block and c.encode() != bsep), None)
+    if odd is not None and len(block) > 65_536:
+        try:
+            df = pl.read_csv(io.BytesIO(block), has_header=False, separator=odd, quote_char=None, schema={"l": pl.String},
+                             encoding="utf8-lossy", truncate_ragged_lines=True, raise_if_empty=False)
+            return int(df.select(pl.col("l").str.count_matches(bsep.decode("utf-8"), literal=True).max()).item() or 0)
+        except Exception:  # noqa: BLE001 — the slow way is always right
+            pass
+    return max(map(operator.methodcaller("count", bsep), block.split(b"\n")), default=0)
+
+
 def _data_width(target: Path, skip: int, sep: str, q: str) -> int:
     """Widest row after `skip`, cached per file. One pass over the bytes in 8 MB blocks,
     counting separators per line — constant memory whatever the file's size (a polars
@@ -1606,10 +1629,9 @@ def _data_width(target: Path, skip: int, sep: str, q: str) -> int:
     if known is not None:
         return known
     bsep, bq = sep.encode("utf-8"), q.encode("utf-8") if q else b""
-    count = operator.methodcaller("count", bsep)
     widest, quoted, line_no, carry = 0, False, 0, b""
     with open(target, "rb") as fh:
-        while True:
+        while not quoted:                        # a quote anywhere: the sample below decides
             block = fh.read(8 << 20)
             if not block:
                 break
@@ -1618,19 +1640,17 @@ def _data_width(target: Path, skip: int, sep: str, q: str) -> int:
             if cut < 0:
                 carry = block
                 continue
-            carry = block[cut + 1:]
-            lines = block[:cut].split(b"\n")
-            if line_no < skip:
-                drop = min(skip - line_no, len(lines))
-                line_no += len(lines)
-                lines = lines[drop:]
-            else:
-                line_no += len(lines)
-            if lines:
-                widest = max(widest, max(map(count, lines)))
-                if bq and not quoted and any(bq in ln for ln in lines[:1] + [block[:cut]]):
-                    quoted = True
-        if carry and line_no >= skip:
+            carry, body = block[cut + 1:], block[:cut]
+            while line_no < skip and body:           # the lines above the data
+                _, nl, body = body.partition(b"\n")
+                line_no += 1
+                if not nl:
+                    break
+            if body:
+                line_no = max(line_no, skip)
+                widest = max(widest, _most_in_a_line(body, bsep))
+                quoted = bool(bq) and bq in body
+        if not quoted and carry and line_no >= skip:
             widest = max(widest, carry.count(bsep))
             quoted = quoted or bool(bq and bq in carry)
     if quoted:
@@ -2663,6 +2683,41 @@ def _tab_sel(i: int) -> str:
     return 'tabSelected="1" ' if i == 0 else ""
 
 
+class ParallelDeflate:
+    """Stands in for zipfile's compressor: each block handed to compress() is deflated on
+    a thread of its own (zlib lets go of the GIL) and comes back in order. Blocks end on a
+    byte boundary (Z_SYNC_FLUSH), so together they are one ordinary deflate stream that any
+    unzipper reads — how pigz does it. At most `threads` + 1 blocks wait at a time."""
+
+    def __init__(self, level: int = 1, threads: int = 2):
+        from concurrent.futures import ThreadPoolExecutor
+        self.level, self.most = level, max(1, threads) + 1
+        self.pool = ThreadPoolExecutor(max_workers=max(1, threads))
+        self.jobs: list = []
+
+    def _one(self, data: bytes) -> bytes:
+        c = zlib.compressobj(self.level, zlib.DEFLATED, -15)
+        return c.compress(data) + c.flush(zlib.Z_SYNC_FLUSH)
+
+    def compress(self, data) -> bytes:
+        self.jobs.append(self.pool.submit(self._one, bytes(data)))
+        out = []
+        while self.jobs and (len(self.jobs) > self.most or self.jobs[0].done()):
+            out.append(self.jobs.pop(0).result())
+        return b"".join(out)
+
+    def flush(self) -> bytes:
+        try:
+            out = [j.result() for j in self.jobs]
+        finally:
+            self.jobs = []
+            self.pool.shutdown(wait=True)
+        return b"".join(out) + zlib.compressobj(self.level, zlib.DEFLATED, -15).flush()
+
+
+XLSX_THREADS = max(1, min(4, os.cpu_count() or 1))     # threads that compress a workbook
+
+
 def write_xlsx_book(path: Path, sheets: list[dict], out: dict, cancel=None, progress=None) -> Path:
     """Stream one workbook. Each sheet is read from its LazyFrame XLSX_CHUNK rows at a
     time, so a 1M-row sheet never sits in memory whole. sheets: [{name, lf, rows}]."""
@@ -2745,6 +2800,8 @@ def write_xlsx_book(path: Path, sheets: list[dict], out: dict, cancel=None, prog
                 tail = ("</sheetData>" + (f'<autoFilter ref="{ref}"/>' if frozen_hdr and cols else "")
                         + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>')
                 with z.open(f"xl/worksheets/sheet{i + 1}.xml", "w", force_zip64=True) as w:
+                    if XLSX_THREADS > 1 and total * max(1, len(cols)) > 200_000 and hasattr(w, "_compressor"):
+                        w._compressor = ParallelDeflate(1, XLSX_THREADS)
                     w.write(head.encode("utf-8"))
                     off = 0
                     while chunk.height:

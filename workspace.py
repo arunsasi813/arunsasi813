@@ -1115,7 +1115,8 @@ def _overview_frames(b: "Builder") -> Callable[[str], pl.LazyFrame]:
 
     def frame(t: str) -> pl.LazyFrame:
         if t not in memo:
-            memo[t] = b.related(t).collect(engine="streaming").lazy()
+            lf = b.related(t)              # over every file: on disk, a visual reads its own columns
+            memo[t] = b._materialise(t, lf) if b.stage is not None else lf.collect(engine="streaming").lazy()
         return memo[t]
     return frame
 
@@ -1158,8 +1159,10 @@ def dashboards_with(ws: dict, b: "Builder", only: set[str] | None = None, notify
         if notify:
             notify(stage="analyse", part=g["name"])
         try:
+            # over every file the group's rows are already on disk (staged): each visual reads
+            # just its own columns from there, instead of every row sitting in memory
             lf = frame(g["name"]) if _key(g["name"]) in rel_from else \
-                b.get(g["name"]).collect(engine="streaming").lazy()
+                b.get(g["name"]) if b.stage is not None else b.get(g["name"]).collect(engine="streaming").lazy()
             res = A.analyse(lf, g["setup"])
             out[k] = {**res, "note": f"{g['name']}, {lf.select(pl.len()).collect().item():,} rows"}
         except (WorkspaceError, A.AnalysisError, F.FormulaError) as exc:

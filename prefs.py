@@ -16,9 +16,9 @@ from pathlib import Path
 
 PROFILES = {
     #             blocks at once  Compare cells  duplicate keys  workbook cells
-    "low":      {"TEXT_INFLIGHT": 1, "CMP_BUCKET_CELLS": 900_000, "DEDUPE_BUCKET_ROWS": 250_000, "XLSX_CHUNK_CELLS": 600_000},
-    "balanced": {"TEXT_INFLIGHT": 2, "CMP_BUCKET_CELLS": 1_800_000, "DEDUPE_BUCKET_ROWS": 500_000, "XLSX_CHUNK_CELLS": 1_200_000},
-    "fast":     {"TEXT_INFLIGHT": 3, "CMP_BUCKET_CELLS": 3_600_000, "DEDUPE_BUCKET_ROWS": 1_000_000, "XLSX_CHUNK_CELLS": 2_400_000},
+    "low":      {"XLSX_THREADS": 2, "TEXT_INFLIGHT": 1, "CMP_BUCKET_CELLS": 900_000, "DEDUPE_BUCKET_ROWS": 250_000, "XLSX_CHUNK_CELLS": 600_000},
+    "balanced": {"XLSX_THREADS": 4, "TEXT_INFLIGHT": 2, "CMP_BUCKET_CELLS": 1_800_000, "DEDUPE_BUCKET_ROWS": 500_000, "XLSX_CHUNK_CELLS": 1_200_000},
+    "fast":     {"XLSX_THREADS": 4, "TEXT_INFLIGHT": 3, "CMP_BUCKET_CELLS": 3_600_000, "DEDUPE_BUCKET_ROWS": 1_000_000, "XLSX_CHUNK_CELLS": 2_400_000},
 }
 LABELS = {"auto": "Automatic", "low": "Low memory", "balanced": "Balanced", "fast": "Fast"}
 DEFAULTS = {"performance": "auto", "threads": 0, "memory_guard": True, "cache_gb": 10.0, "autosave": True}
@@ -83,6 +83,8 @@ def apply(s: dict | None = None) -> str:
     s = s or load()
     prof = profile(s)
     for k, v in PROFILES[prof].items():
+        if k == "XLSX_THREADS":            # never more than the PC, or the person, allows
+            v = max(1, min(v, s["threads"] or 64, os.cpu_count() or 1))
         setattr(D if hasattr(D, k) and not hasattr(E, k) else E, k, v)
     if not os.environ.get("COLSIFT_CACHE_GB"):
         E.CACHE_CAP_GB = float(s["cache_gb"])
