@@ -1011,6 +1011,19 @@ def pdf_module(ui: UI, d: dict) -> None:
     fr.locator("#status.ok:has-text('1 scanned page read — 3 words')").wait_for(timeout=30000)
     assert fr.locator("#grid .th").nth(6).locator(".badge.ocr").count() == 1
     ui.shot("pdf_ocr")
+    # a scan's words, once read, can be changed in place like typed ones
+    ui.js(f"{app}.openEditor({app}.state.pages[6].id)")
+    fr.locator("#edInfo:has-text('Page 7')").wait_for()
+    fr.locator("#edTools [data-t=edittext]").click()
+    fr.locator("#layer .run").first.click()
+    fr.locator("#layer [contenteditable=true]").wait_for()
+    page.keyboard.type("READ AND CHANGED")
+    page.keyboard.press("Escape")
+    page.wait_for_function(f"{app}.state.pages[6].ov[0]?.text === 'READ AND CHANGED'")
+    assert ui.js(f"{app}.state.pages[6].ov[0].was") == "SCANNED TICKET"     # a wide gap starts another line
+    assert ui.js(f"{app}.state.pages[6].ov[0].color") == "#ffffff", "white on this page's black box"
+    fr.locator("#edTools [data-e=undo]").click()
+    page.wait_for_function(f"{app}.state.pages[6].ov.length === 0")
     fr.locator(".tab[data-v=pages]").click()
     fr.locator("#tbPages [data-a=extract]").click()
     fr.locator("#status.ok:has-text('Saved 1 page')").wait_for(timeout=30000)
@@ -1221,6 +1234,7 @@ def closing_the_window(ui: UI, d: dict) -> None:
     ask = lambda work="": ui.js(f"onCloseAsk({json.dumps({'work': work})})")  # noqa: E731
     app = "document.querySelector('#pdfFrame').contentWindow.pdfApp"
     ui.js(f"(() => {{ try {{ {app}.state.changed = false }} catch (e) {{}} }})()")
+    ui.tab("out")
     new_setup(ui)
     ui.js("asMarkSaved()")
     ask()

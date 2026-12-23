@@ -44,23 +44,30 @@ async function busy(on, msg){ S.busy = on; $$("footer .btn, #tbPages .btn").forE
   await new Promise(r => setTimeout(r)); }
 
 /* ---------------- files in and out (through ColSift, a few MB a call) ---------------- */
-async function b64bytes(b64){ return new Uint8Array(await (await fetch(`data:application/octet-stream;base64,${b64}`)).arrayBuffer()); }
+/* (not through fetch("data:…"): the browser keeps those around, hundreds of MB for a big scan) */
+async function b64bytes(b64){
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(b64);
+  const t = atob(b64), out = new Uint8Array(t.length);
+  for (let i = 0; i < t.length; i++) out[i] = t.charCodeAt(i);
+  return out;
+}
 function bytesB64(u8){
   return new Promise(res => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",", 2)[1] || ""); r.readAsDataURL(new Blob([u8])); });
 }
 async function readFile(path, opt = {}){
-  const parts = []; let off = 0, size = 0, name = path.split(/[\\/]/).pop();
+  let out = null, at = 0, off = 0, size = 0, name = path.split(/[\\/]/).pop();
   for (;;){
     const r = await api().file_read({...opt, path, offset: off});
     if (!r?.ok) throw new Error(r?.error || `Could not read ${name}`);
     size = r.size; name = r.name || name;
-    parts.push(await b64bytes(r.b64)); off = r.next;
+    const part = await b64bytes(r.b64); off = r.next;
+    if (!out) out = new Uint8Array(size);                      // straight into place: no second copy
+    if (at + part.length > out.length){ const more = new Uint8Array(at + part.length); more.set(out); out = more; }
+    out.set(part, at); at += part.length;
     if (size) prog(off / size);
     if (r.done) break;
   }
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0;
-  for (const p of parts){ out.set(p, at); at += p.length; }
-  return {bytes: out, name, size};
+  return {bytes: at === out.length ? out : out.slice(0, at), name, size};
 }
 async function saveFile(bytes, opt){
   const b = await api().file_save_begin(opt);
@@ -94,18 +101,15 @@ async function openPaths(paths){
   if (added){ drawDocs(); drawGrid(); fillMeta(); drawForm(); say(`${added} page${added === 1 ? "" : "s"} added — ${S.pages.length} on the board.`, "ok"); }
 }
 async function openBytes(f, path = ""){
-  let password = null, js;
-  for (let tries = 0; ; tries++){
-    try {
-      js = await J.getDocument({data: f.bytes.slice(), password: password ?? undefined, isEvalSupported: false}).promise;
-      break;
-    } catch (e){
-      if (e?.name !== "PasswordException" || tries > 4) throw e;
-      password = prompt(`${f.name} is protected. Its password:`, "");
-      if (password == null) throw new Error("needs its password");
-    }
-  }
-  const doc = {id: uid(), name: f.name, path, bytes: f.bytes, js, n: js.numPages, password, lib: null};
+  // pdf.js takes the bytes over (no second copy is kept here; getData() gives them back for saving)
+  const size = f.bytes.length, task = J.getDocument({data: f.bytes, isEvalSupported: false});
+  let password = null, tries = 0;
+  task.onPassword = again => {
+    password = tries++ > 4 ? null : prompt(`${f.name} is protected. Its password:`, "");
+    again(password == null ? new Error("needs its password") : password);
+  };
+  const js = await task.promise;
+  const doc = {id: uid(), name: f.name, path, size, js, n: js.numPages, password, lib: null};
   S.docs.push(doc);
   snapshot(true);
   for (let i = 0; i < doc.n; i++) S.pages.push({id: uid(), doc: doc.id, index: i, rot: 0, ov: []});
@@ -113,12 +117,14 @@ async function openBytes(f, path = ""){
 }
 const docOf = id => S.docs.find(d => d.id === id);
 async function libDoc(d){
-  if (!d.lib) d.lib = await L.PDFDocument.load(d.bytes, d.password != null ? {password: d.password} : {ignoreEncryption: true});
+  if (!d.lib) d.lib = await L.PDFDocument.load(await d.js.getData(), d.password != null ? {password: d.password} : {ignoreEncryption: true});
   return d.lib;
 }
+/* pdf-lib's copy of a document is only needed while saving — or while its form is on show */
+const freeLibs = () => S.docs.forEach(d => { if (!$(`#formBox [data-fd="${d.id}"]`)) d.lib = null; });
 function drawDocs(){
   $("#docs").innerHTML = S.docs.length ? S.docs.map(d => `<div class="li" data-d="${d.id}" title="${esc(d.path || d.name)}">
-      <span class="nm">${esc(d.name)}</span><span class="sz">${d.n}p · ${human(d.bytes.length)}</span>
+      <span class="nm">${esc(d.name)}</span><span class="sz">${d.n}p · ${human(d.size)}</span>
       <button class="btn ghost sm" data-close="${d.id}" title="Take this document's pages off the board">✕</button></div>`).join("")
     : `<div class="hint">None yet.</div>`;
 }
@@ -138,7 +144,7 @@ $("#openBtn").onclick = async () => {
 $("#clearBtn").onclick = () => {
   if (S.pages.length && !confirm("Close every document? Pages and additions on the board are dropped.")) return;
   S.docs.forEach(d => d.js?.destroy?.()); S.docs = []; S.pages = []; S.sel.clear(); S.hist = []; S.redo = []; S.changed = false; S.edit = null; IMG.clear();
-  drawDocs(); drawGrid(); show("pages");
+  drawDocs(); drawGrid(); show("pages"); say("Every document is closed.");
 };
 
 /* ---------------- PDFs in the open folders ---------------- */
@@ -178,7 +184,7 @@ $("#folderList").addEventListener("click", e => {
 const thumbCache = new Map();          // page id + rotation -> data URL
 let thumbObs = null;
 async function renderThumb(pg, canvas){
-  const W = 140;
+  const W = 140 * Math.min(2, window.devicePixelRatio || 1);
   if (pg.blank){
     const r = (pg.blank.w > pg.blank.h) !== (pg.rot % 180 !== 0) ? [W, W * 0.7] : [W, W * 1.41];
     canvas.width = r[0]; canvas.height = r[1]; const c = canvas.getContext("2d"); c.fillStyle = "#fff"; c.fillRect(0, 0, r[0], r[1]); return;
@@ -190,13 +196,27 @@ async function renderThumb(pg, canvas){
   const vp = page.getViewport({scale: W / vp0.width, rotation});
   canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
   await page.render({canvas, canvasContext: canvas.getContext("2d"), viewport: vp}).promise;
+  if (pg.id !== S.edit) page.cleanup();         // the page's decoded pictures and fonts
   if (pg.crop){                                 // what a crop hides, shaded
     const [ax, ay] = vp.convertToViewportPoint(pg.crop[0], pg.crop[1]), [bx, by] = vp.convertToViewportPoint(pg.crop[2], pg.crop[3]), c = canvas.getContext("2d");
     c.fillStyle = "rgba(14,20,24,.45)"; c.beginPath(); c.rect(0, 0, canvas.width, canvas.height); c.rect(Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)); c.fill("evenodd");
   }
 }
+/* two at a time: a scanned page is a full-size picture until its thumbnail is drawn */
+const THUMBS = {wait: [], going: 0};
+function thumbNext(){
+  while (THUMBS.going < 2 && THUMBS.wait.length){
+    const [pg, c, th] = THUMBS.wait.shift();
+    if (!th.isConnected) continue;                                 // the board was drawn again meanwhile
+    const r = th.getBoundingClientRect(), v = $("#v-pages").getBoundingClientRect();
+    if (r.bottom < v.top - 1500 || r.top > v.bottom + 1500){ c.dataset.on = ""; thumbObs.unobserve(th); thumbObs.observe(th); continue; }   // scrolled past
+    THUMBS.going++;
+    renderThumb(pg, c).then(() => { c.style.aspectRatio = `${c.width} / ${c.height}`; c.dataset.on = "1"; }, () => { c.dataset.on = ""; })
+      .finally(() => { THUMBS.going--; thumbNext(); });
+  }
+}
 function drawGrid(){
-  const g = $("#grid");
+  const g = $("#grid"); THUMBS.wait = [];
   if (!S.pages.length){
     g.innerHTML = `<div class="empty" style="grid-column:1/-1"><h3>No pages yet</h3>Open PDFs (button on the left, or click one in your folders) — their pages land here.
       Then drag to reorder, select and rotate or delete, press <b>✎ Edit page</b> to add or change text, highlight, draw, sign, stamp or redact, and <b>Save PDF</b>.</div>`;
@@ -212,11 +232,14 @@ function drawGrid(){
   }).join("");
   thumbObs?.disconnect();
   thumbObs = new IntersectionObserver(ents => ents.forEach(en => {
-    if (!en.isIntersecting) return;
-    thumbObs.unobserve(en.target);
-    const pg = S.pages.find(p => p.id === en.target.dataset.id);
-    if (pg) renderThumb(pg, en.target.querySelector("canvas")).catch(() => {});
-  }), {root: $("#v-pages"), rootMargin: "300px"});
+    const c = en.target.querySelector("canvas"), pg = S.pages.find(p => p.id === en.target.dataset.id);
+    if (!en.isIntersecting){                    // scrolled away: its pixels go, its place stays
+      if (c.dataset.on === "1"){ c.style.aspectRatio = `${c.width} / ${c.height}`; c.width = c.height = 1; c.dataset.on = ""; }
+      return;
+    }
+    if (!pg || c.dataset.on) return;
+    c.dataset.on = "0"; THUMBS.wait.push([pg, c, en.target]); thumbNext();
+  }), {root: $("#v-pages"), rootMargin: "500px"});
   $$("#grid .th").forEach(el => thumbObs.observe(el));
   selInfo();
 }
@@ -286,7 +309,7 @@ function act(a){
     const [from, to] = a === "undo" ? [S.hist, S.redo] : [S.redo, S.hist], h = from.pop();
     if (!h){ say(`Nothing to ${a}.`); return; }
     to.push(JSON.stringify(S.pages)); S.pages = JSON.parse(h).filter(p => p.blank || docOf(p.doc)); S.once = null; S.changed = true;
-    S.sel.clear(); drawGrid(); if (S.edit){ if (!selOv()) S.ovSel = null; drawEditor(); } return;
+    S.sel = new Set([...S.sel].filter(id => S.pages.some(p => p.id === id))); drawGrid(); if (S.edit){ if (!selOv()) S.ovSel = null; drawEditor(); } return;
   }
   if (a === "edit"){ const p = sel[0] || S.pages[0]; if (p) openEditor(p.id); else { say("Open a PDF first.", "err"); show("edit"); } return; }
   if (a === "extract"){ saveDoc(sel, "extract"); return; }
@@ -721,7 +744,7 @@ function coloursOf(r){
     let ink = 0, far = -1;
     for (const k of n.keys()){ const c = ch(k), d = (c[0] - P[0]) ** 2 + (c[1] - P[1]) ** 2 + (c[2] - P[2]) ** 2; if (d > far){ far = d; ink = k; } }
     const hex = k => `#${k.toString(16).padStart(6, "0")}`;
-    return [hex(paper), far > 900 ? hex(ink) : "#000000"];
+    return [hex(paper), far > 900 ? hex(ink) : P[0] * 0.3 + P[1] * 0.59 + P[2] * 0.11 < 110 ? "#ffffff" : "#000000"];
   } catch (e){ return ["#ffffff", "#000000"]; }
 }
 function changeRun(i){
@@ -1148,7 +1171,7 @@ async function saveDoc(pages, why, name){
     if (path) say(`Saved ${pages.length} page${pages.length === 1 ? "" : "s"} — ${human(bytes.length)}${red}${miss} — ${path}`, "ok");
     return path;
   } catch (e){ say(`Not saved: ${e.message || e}`, "err"); return null; }
-  finally { await busy(false); }
+  finally { freeLibs(); await busy(false); }
 }
 $("#saveAll").onclick = () => saveDoc(S.pages, "save");
 $("#saveSel").onclick = () => saveDoc(selected(), "extract");
@@ -1183,7 +1206,7 @@ $("#spGo").onclick = async () => {
     }
     say(`Split into ${done} PDFs in ${folder}.`, "ok");
   } catch (e){ say(`Stopped after ${done} files: ${e.message || e}`, "err"); }
-  finally { await busy(false); }
+  finally { freeLibs(); await busy(false); }
 };
 
 /* ---------------- forms and properties ---------------- */
@@ -1209,6 +1232,7 @@ async function drawForm(){
     } catch (e){ /* not a form */ }
   }
   box.innerHTML = rows.length ? `<div class="lbl" style="margin:6px 0">Form fields</div>${rows.join("")}` : "";
+  freeLibs();
 }
 $("#formBox").addEventListener("input", () => { S.changed = true; });
 async function applyForm(){

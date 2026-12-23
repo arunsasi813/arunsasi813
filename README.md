@@ -9,7 +9,7 @@ in one go. Four modules along the top of the window:
 | **Extract** | The setup: files, columns, filters, added columns, Combine steps, the output — and Run, now or on a schedule. |
 | **Analytics** | Dashboards, summaries and Studio visuals for each group, combined table or the Overview. |
 | **Data** | Any data file — Parquet, CSV, TXT, Excel — browsed a page at a time, searched for a list of values, compared, queried with SQL, converted or combined into Parquet, exported. |
-| **PDF** | Merge, split, reorder, rotate, write on, sign, redact, stamp, protect, convert, OCR and search PDFs. |
+| **PDF** | Merge, split, reorder, rotate, edit (change text, highlight, draw, sign, stamp, redact, crop), protect, convert, OCR and search PDFs. |
 
 ```
 pip install -r requirements.txt        (pywebview, polars, fastexcel, openpyxl)
@@ -33,6 +33,7 @@ and tells you so in the bottom-left of the rail. No CDN, no network calls, nothi
 | `ui.html` | The interface. Inline CSS and JS. |
 | `datamgr.py` | The Data module: a page of any file through a view, counts, many files into one Parquet, exports, Compare, SQL. |
 | `scheduling.py` | Scheduled runs: the Task Scheduler task that starts `ColSift.exe --run "<setup>"`, and the run log. |
+| `closing.py` | The question before the window closes when something would be lost. |
 | `ocr.py` | Reads scanned PDF pages with the OCR engine built into Windows. |
 | `winps.py` | Starts Windows PowerShell and `schtasks` with no window, for OCR and scheduling. |
 | `prefs.py` | Settings: the performance profile, processors, the memory guard, the cache size; autosave. |
@@ -46,6 +47,56 @@ and tells you so in the bottom-left of the rail. No CDN, no network calls, nothi
 | `build.py` / `build.bat` | The lean exe build — see [Building a small, fast exe](#building-a-small-fast-exe). |
 | `devserver.py` | The same interface in a normal browser, for development and the UI tests. |
 | `tests/` | Unit tests (`python -m pytest tests -q`) and a browser walk-through (`python tests/ui_smoke.py`). |
+
+## What's new in 2.11 — a question before closing; a real PDF editor; faster again
+
+**Before closing.** A click on the window's X is held back when something would be lost, and the
+question says what: a setup with unsaved changes, pages changed in the PDF module, a run that is
+still writing. Answers: *Keep working*, *Save and close*, *Close without saving*, and during a
+run *Close when it finishes* or *Stop it and close*. With nothing to lose the window closes at once.
+Settings (⚙) → *Before closing, ask*: when something would be lost (default), always, never. An
+unsaved setup is also offered back on the next start (autosave); PDF changes are not kept unless
+saved. Closing now stops the worker too — before, a run could go on with no window. When Windows
+itself shuts down or signs out, ColSift closes without asking.
+
+**PDF → Edit page.** The editing tools were there but only opened by double-clicking a page. Now
+there is a green **✎ Edit page** button, an *Edit* button on each page, and every tool is on show:
+
+| | |
+|---|---|
+| **✎ Edit text** *(new)* | Click a line that is already on the page and type. The old words are covered in the paper's colour and the new ones written in the same place, size and colour, in the nearest standard font. Works on scans too, once they are read with OCR. The old words are hidden, not removed — *Redact* removes. |
+| **Add text**, Date, Tick, Cross | Helvetica, Times or Courier; bold, italic, colour, size. Letters the standard fonts lack (Greek, Cyrillic…) use a font from the PC. |
+| **Highlight, Underline** *(new)*, **Strike** *(new)* | Drag over words: the marks sit on the lines of text. |
+| **Pen, Line, Arrow, Ellipse** *(new)*, Box | Shift keeps a line straight. |
+| **Stamp** *(new)*, Image, Signature | APPROVED, PAID, RECEIVED… or your own words, with the date if wanted. |
+| **Note** *(new)* | A comment that PDF readers open from its icon. |
+| White-out, Redact, **Crop** *(new)* | Crop hides the rest of the page; it does not remove it. |
+| **Also on pages** *(new)* | The selected stamp, signature, text… on all pages or a range, whatever their size and rotation. |
+
+Redo (Ctrl+Y), zoom, whole page, arrow keys to nudge, Ctrl+D to duplicate.
+
+Fixed: a **Tick** on any page made *Save PDF* fail. Page numbers, headers and watermarks now sit
+inside a cropped page's visible part.
+
+**Speed and memory.** 2.10 and 2.11 run in turn on the same machine (4 cores), the better of two runs;
+four CSV files, 6 million rows:
+
+| | 2.10 | 2.11 |
+|---|---|---|
+| Dashboards over every file | 7.0 s, 429 MB | **3.2 s, 223 MB** |
+| Export 6M rows to Excel | 10.0 s, 392 MB | **5.7 s**, 438 MB |
+| Extract to Excel | 6.5 s, 411 MB | **3.8 s**, 424 MB |
+| Count | 3.1 s | **1.8 s** |
+| Convert to Parquet | 7.7 s | **5.8 s** |
+| Combine | 6.5 s | **5.0 s** |
+| Browse, sorted | 1.0 s | **0.6 s** |
+| Open a 52 MB scanned PDF (80 pages) | 1.8 s, 1,300 MB | **0.8 s, 800–930 MB** |
+| … after looking through it and saving | 1,420 MB | **960 MB** |
+
+Excel files are compressed on several cores, which costs up to about 50 MB more. A month or day
+is worked out once per row, dashboards read only the columns a card needs from disk, and
+a PDF is held once instead of two or three times. Days in a pivot now run in calendar order (they
+were out of order for days grouped as *day*).
 
 ## What's new in 2.10 — Parquet wherever a table is saved
 
